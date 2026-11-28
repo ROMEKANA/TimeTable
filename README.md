@@ -19,10 +19,10 @@ C:\Qt\Tools\mingw1310_64
 C:\Qt\Tools\CMake_64
 ```
 
-プロジェクト本体：
+Qt Creatorで開くプロジェクトファイル：
 
 ```text
-C:\Users\TO\Documents\jukuTimeTable\TimeTable
+C:\Users\TO\Documents\ChatGPT\TimeTable\CMakeLists.txt
 ```
 
 ## 主なファイル
@@ -122,7 +122,7 @@ vx.y.z
 
 ```powershell
 $env:PATH='C:\Qt\Tools\mingw1310_64\bin;C:\Qt\6.11.0\mingw_64\bin;' + $env:PATH
-& 'C:\Qt\Tools\CMake_64\bin\cmake.exe' --build 'C:/Users/TO/Documents/jukuTimeTable/TimeTable/build/Desktop_Qt_6_11_0_MinGW_64_bit-Debug' --target all
+& 'C:\Qt\Tools\CMake_64\bin\cmake.exe' --build 'C:/Users/TO/Documents/ChatGPT/TimeTable/build/Desktop_Qt_6_11_0_MinGW_64_bit-Debug' --target all
 ```
 
 `cc1plus.exe` が `-1073741515` で終了する場合は、上記の2つのQtパスが `PATH` の先頭に入っているか確認します。

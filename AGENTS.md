@@ -6,7 +6,7 @@
 
 ```powershell
 $env:PATH='C:\Qt\Tools\mingw1310_64\bin;C:\Qt\6.11.0\mingw_64\bin;' + $env:PATH
-& 'C:\Qt\Tools\CMake_64\bin\cmake.exe' --build 'C:/Users/TO/Documents/jukuTimeTable/TimeTable/build/Desktop_Qt_6_11_0_MinGW_64_bit-Debug' --target all
+& 'C:\Qt\Tools\CMake_64\bin\cmake.exe' --build 'C:/Users/TO/Documents/ChatGPT/TimeTable/build/Desktop_Qt_6_11_0_MinGW_64_bit-Debug' --target all
 ```
 
 - `TimeTable.exe` が起動中だと、リンク時に `cannot open output file TimeTable.exe: Permission denied` で失敗する。アプリは勝手に終了せず、起動中であることをユーザーへ伝える。
