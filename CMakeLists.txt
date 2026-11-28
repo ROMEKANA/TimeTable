@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.3.41 LANGUAGES CXX)
+project(TimeTable VERSION 0.3.42 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,6 +31,9 @@ qt_add_executable(TimeTable
     dataIntegrity.cpp
     dataIntegrity.h
     studentTab.cpp
+    studentScheduleTab.cpp
+    studentSchedule.cpp
+    studentSchedule.h
     teacherTab.cpp
     exportTab.cpp
     guidanceReportPdfTab.cpp
@@ -118,11 +121,16 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME data-integrity COMMAND DataIntegrityTests)
 
     add_executable(EditPasswordTests
-        tests/editPasswordTests.cpp editpassword.cpp settingsdialog.cpp settingsdialog.h settingsdialog.ui)
+        tests/editPasswordTests.cpp editpassword.cpp settingsdialog.cpp settingsdialog.h settingsdialog.ui studentSchedule.cpp)
     target_include_directories(EditPasswordTests PRIVATE ".")
     target_link_libraries(EditPasswordTests PRIVATE Qt::Widgets)
     add_test(NAME edit-password COMMAND EditPasswordTests)
     set_tests_properties(edit-password PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+
+    add_executable(StudentScheduleTests tests/studentScheduleTests.cpp studentSchedule.cpp)
+    target_include_directories(StudentScheduleTests PRIVATE ".")
+    target_link_libraries(StudentScheduleTests PRIVATE Qt::Core)
+    add_test(NAME student-schedule COMMAND StudentScheduleTests)
 
     if(WIN32)
         add_test(NAME updater-safety COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updaterSafetyTests.ps1")

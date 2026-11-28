@@ -49,6 +49,7 @@ void MainWindow::normalizeTeacherLessonMaxStudents(TeacherColumn &teacher)
 void MainWindow::initializeTable()
 {
     schedule.clear();
+    sentStudents = {};
 
     for (int dayIndex = 0; dayIndex < days.size(); ++dayIndex)
     {
@@ -234,6 +235,30 @@ bool MainWindow::lessonDataIsIncomplete(const QString &studentName, const QStrin
 QVector<LessonRecord> MainWindow::scheduleEntries() const
 {
     return scheduleEntriesFor(scheduleMonday, schedule);
+}
+
+// 未送信の生徒しかいない場合は、変更前後の比較を省く。
+QVector<LessonRecord> MainWindow::sentStudentScheduleEntries() const
+{
+    return sentStudents.students().isEmpty() ? QVector<LessonRecord>() : scheduleEntries();
+}
+
+// 日付・時限・教科の組み合わせと件数で、通知した授業の増減を比較する。
+void MainWindow::clearChangedStudentSchedules(const QVector<LessonRecord> &before)
+{
+    const auto recipients = sentStudents.students();
+    if (recipients.isEmpty()) return;
+
+    const auto after = scheduleEntries();
+    for (const auto &[grade, name] : recipients)
+    {
+        QStringList oldLines = studentScheduleLines(before, grade, name);
+        QStringList newLines = studentScheduleLines(after, grade, name);
+        oldLines.sort();
+        newLines.sort();
+        // 講師列や生徒枠の前後関係で並びだけが変わっても送信状態を保つ。
+        if (oldLines != newLines) sentStudents.remove(grade, name);
+    }
 }
 
 // 指定した時間割を現在の曜日・時限で授業記録の一覧に変換する

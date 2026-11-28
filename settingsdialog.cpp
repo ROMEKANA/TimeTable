@@ -1,4 +1,5 @@
 #include "settingsdialog.h"
+#include "studentSchedule.h"
 #include "editpassword.h"
 #include "ui_settingsdialog.h"
 
@@ -166,6 +167,7 @@ QVector<SettingsDialog::ColorField> SettingsDialog::colorFields() const
         {ui->scheduleOverCapacityCellColorButton, "scheduleOverCapacityCellColor", "#ff6b6b"},
         {ui->scheduleSelectedCellColorButton, "scheduleSelectedCellColor", "#1e3a8a"},
         {ui->scheduleSameStudentCellColorButton, "scheduleSameStudentCellColor", "#FFC0CB"},
+        {ui->studentScheduleSurnameColorButton, "studentScheduleSurnameColor", "#FFC0CB"},
         {ui->scheduleSelectedCellTextColorButton, "scheduleSelectedCellTextColor", "#ffffff"},
         {ui->scheduleTextColorButton, "scheduleTextColor", "#000000"},
         {ui->scheduleOddRowTextColorButton, "scheduleOddRowTextColor", "#000000"},
@@ -261,7 +263,10 @@ void SettingsDialog::loadSettings()
     ui->schedulePrintAutoShrinkTextCheckBox->setChecked(intValue("schedulePrintAutoShrinkText", 0) != 0);
     ui->schedulePdfOutputDirLineEdit->setText(textValue("schedulePdfOutputDir", "schedulePDF"));
 
-    ui->studentScheduleTemplatePlainTextEdit->setPlainText(sourceSettings.value("studentScheduleTemplate").toString(ui->studentScheduleTemplatePlainTextEdit->toPlainText()));
+    const auto studentTemplate = StudentSchedule::TextTemplate::fromSettings(sourceSettings);
+    ui->studentScheduleIntroductionLineEdit->setText(studentTemplate.introduction);
+    ui->studentScheduleTemplatePlainTextEdit->setPlainText(studentTemplate.student);
+    ui->studentScheduleClosingLineEdit->setText(studentTemplate.closing);
     ui->studentHonorificEnabledCheckBox->setChecked(intValue("studentHonorificEnabled", 1) != 0);
     ui->studentHonorificDefaultSuffixLineEdit->setText(textValue("studentHonorificDefaultSuffix", "さん"));
     ui->studentHonorificSpecialGenderLineEdit->setText(textValue("studentHonorificSpecialGender", "男性"));
@@ -368,7 +373,11 @@ void SettingsDialog::collectSettings()
     resultSettings["schedulePrintAutoShrinkText"] = ui->schedulePrintAutoShrinkTextCheckBox->isChecked() ? 1 : 0;
     resultSettings["schedulePdfOutputDir"] = ui->schedulePdfOutputDirLineEdit->text().trimmed();
 
-    resultSettings["studentScheduleTemplate"] = ui->studentScheduleTemplatePlainTextEdit->toPlainText();
+    const StudentSchedule::TextTemplate studentTemplate{
+        ui->studentScheduleIntroductionLineEdit->text(),
+        ui->studentScheduleTemplatePlainTextEdit->toPlainText(),
+        ui->studentScheduleClosingLineEdit->text()};
+    studentTemplate.writeSettings(resultSettings);
     resultSettings["studentHonorificEnabled"] = ui->studentHonorificEnabledCheckBox->isChecked() ? 1 : 0;
     resultSettings["studentHonorificDefaultSuffix"] = ui->studentHonorificDefaultSuffixLineEdit->text().trimmed();
     resultSettings["studentHonorificSpecialGender"] = ui->studentHonorificSpecialGenderLineEdit->text().trimmed();

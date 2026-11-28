@@ -104,6 +104,16 @@ bool DataIntegrity::validDocument(const QByteArray &bytes, const QString &kind)
         if (!monday.isValid() || monday.dayOfWeek() != 1 ||
             !strings(root.value("days"), true) || !strings(root.value("periods"), true) ||
             !root.value("schedule").isArray()) return false;
+        if (root.contains("sentStudents"))
+        {
+            if (!root.value("sentStudents").isObject()) return false;
+            const QJsonObject sent = root.value("sentStudents").toObject();
+            for (auto group = sent.constBegin(); group != sent.constEnd(); ++group)
+            {
+                if (group.key().trimmed().isEmpty() || !group.value().isArray()) return false;
+                if (!group.value().toArray().isEmpty() && !strings(group.value(), true)) return false;
+            }
+        }
         QStringList headers;
         for (const QJsonValue &header : root.value("days").toArray())
             headers.append(header.toString());
@@ -139,6 +149,8 @@ bool DataIntegrity::validDocument(const QByteArray &bytes, const QString &kind)
     }
     if (kind == "master")
     {
+        if (!textFields(root, {"studentScheduleTemplate", "studentScheduleIntroduction",
+                               "studentScheduleBody", "studentScheduleClosing"})) return false;
         // 旧版で欠けていた項目は補完できるが、型の違う値は補完で消さない。
         for (auto it = root.begin(); it != root.end(); ++it)
         {

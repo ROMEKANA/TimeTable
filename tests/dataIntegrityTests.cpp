@@ -165,6 +165,16 @@ int main(int argc, char **argv)
 
     QJsonObject schedule = scheduleFixture();
     check(DataIntegrity::validDocument(QJsonDocument(schedule).toJson(), "schedule"), "valid schedule accepted");
+    schedule["sentStudents"] = QJsonObject{{"中1", QJsonArray{"田中 太郎"}}, {"中2", QJsonArray{}}};
+    check(DataIntegrity::validDocument(QJsonDocument(schedule).toJson(), "schedule"), "schedule with sent students accepted");
+    for (const QJsonValue &invalid : QList<QJsonValue>{QJsonArray{}, QJsonObject{{"", QJsonArray{}}},
+             QJsonObject{{"中1", 42}}, QJsonObject{{"中1", QJsonArray{42}}},
+             QJsonObject{{"中1", QJsonArray{"田中 太郎", "田中 太郎"}}}})
+    {
+        schedule["sentStudents"] = invalid;
+        check(!DataIntegrity::validDocument(QJsonDocument(schedule).toJson(), "schedule"), "invalid sent students rejected");
+    }
+    schedule = scheduleFixture();
     schedule["monday"] = "2026-09-08";
     check(!DataIntegrity::validDocument(QJsonDocument(schedule).toJson(), "schedule"), "non Monday date rejected");
     schedule = scheduleFixture(); schedule["days"] = QJsonArray{"月", "火"};

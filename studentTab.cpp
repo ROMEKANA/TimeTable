@@ -282,14 +282,12 @@ namespace
 	}
 }
 
-// 生徒を学年順・名前順に並べてファイルへ保存する
-bool MainWindow::saveStudentsToFile(const QVector<GradeStudents> &studentsToSave)
+// 生徒を設定の学年順と学年内の氏名順に並べる。
+void MainWindow::sortStudentList(QVector<GradeStudents> &students) const
 {
-	QVector<GradeStudents> sortedStudents = studentsToSave;
-
 	std::sort(
-		sortedStudents.begin(),
-		sortedStudents.end(),
+		students.begin(),
+		students.end(),
 		[this](const GradeStudents &a, const GradeStudents &b)
 		{
 			const int aIndex = grades.indexOf(a.Grade);
@@ -313,7 +311,7 @@ bool MainWindow::saveStudentsToFile(const QVector<GradeStudents> &studentsToSave
 			return aIndex < bIndex;
 		});
 
-	for (GradeStudents &gradeStudents : sortedStudents)
+	for (GradeStudents &gradeStudents : students)
 	{
 		std::stable_sort(
 			gradeStudents.students.begin(),
@@ -323,6 +321,13 @@ bool MainWindow::saveStudentsToFile(const QVector<GradeStudents> &studentsToSave
 				return QString::localeAwareCompare(a.Name, b.Name) < 0;
 			});
 	}
+}
+
+// 生徒を画面と同じ順に並べてファイルへ保存する。
+bool MainWindow::saveStudentsToFile(const QVector<GradeStudents> &studentsToSave)
+{
+	QVector<GradeStudents> sortedStudents = studentsToSave;
+	sortStudentList(sortedStudents);
 
 	QJsonArray gradeArray;
 
@@ -468,7 +473,13 @@ void MainWindow::renderStudentList()
 		return;
 	}
 
-	model->clear();
+	populateStudentList(*model);
+}
+
+// 両方の生徒一覧で学年・氏名の表示と生徒の参照位置を揃える。
+void MainWindow::populateStudentList(QStandardItemModel &model) const
+{
+	model.clear();
 
 	for (int gradeIndex = 0; gradeIndex < allStudents.size(); ++gradeIndex)
 	{
@@ -486,7 +497,7 @@ void MainWindow::renderStudentList()
 
 			item->setData(gradeIndex, Qt::UserRole);
 			item->setData(studentIndex, Qt::UserRole + 1);
-			model->appendRow(item);
+			model.appendRow(item);
 		}
 	}
 }
@@ -1009,6 +1020,7 @@ void MainWindow::loadStudent()
 			allStudents.append(gradeStudents);
 		}
 	}
+	sortStudentList(allStudents);
 }
 
 // 指定した生徒に登録された教科名を返す

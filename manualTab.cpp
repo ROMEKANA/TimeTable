@@ -54,12 +54,19 @@ void MainWindow::setupManualTab()
             QMessageBox::information(this, "ページが見つかりません", "リンク先のページIDを確認してください：" + value);
             return;
         }
+        if (url.host() == "tab" && value == "student-schedule")
+        {
+            ui->mainTabWidget->setCurrentWidget(ui->studentScheduleTab);
+            return;
+        }
         bool ok = false;
         const int index = value.toInt(&ok);
         if (!ok) return;
-        if (url.host() == "tab" && index >= 0 && index < ui->mainTabWidget->count())
-            ui->mainTabWidget->setCurrentIndex(index);
-        else if (url.host() == "settings" && index >= 0 && index <= SettingsDialog::ManualTab)
+        if (url.host() == "tab")
+        {
+            if (QWidget *tab = legacyMainTab(index)) ui->mainTabWidget->setCurrentWidget(tab);
+        }
+        else if (url.host() == "settings" && index >= 0 && index <= SettingsDialog::StudentScheduleTab)
             showSettingsDialog(index);
     });
     reloadManual();

@@ -1179,11 +1179,11 @@ void MainWindow::printSelectedCellGuidanceReport()
         materialNames);
 }
 
-// 作成した生徒予定表を確認用ダイアログへ表示する
-void MainWindow::showStudentScheduleOutput(const QString &text)
+// 作成した予定表を指定の出力欄へ表示し、同じ文面をクリップボードへコピーする。
+void MainWindow::showStudentScheduleOutput(const QString &text, QTextEdit *output)
 {
     QApplication::clipboard()->setText(text);
-    ui->studentScheduleOutputTextEdit->setPlainText(text);
+    (output == nullptr ? ui->studentScheduleOutputTextEdit : output)->setPlainText(text);
 }
 
 // 選択した生徒の予定表をクリップボードへコピーする
@@ -1217,7 +1217,6 @@ void MainWindow::copyStudentScheduleToClipboard()
         return;
     }
 
-    // QApplication::clipboard()->setText(text);
     showStudentScheduleOutput(text);
     statusBar()->showMessage("生徒予定表をクリップボードにコピーしました", 2000);
 }
@@ -1272,7 +1271,6 @@ void MainWindow::copyStudentScheduleForDateRangeToClipboard()
         return;
     }
 
-    // QApplication::clipboard()->setText(text);
     showStudentScheduleOutput(text);
     statusBar()->showMessage(
         "指定期間の生徒予定表をクリップボードにコピーしました",
@@ -1315,7 +1313,6 @@ void MainWindow::copySelectedStudentScheduleToClipboard()
         return;
     }
 
-    // QApplication::clipboard()->setText(text);
     showStudentScheduleOutput(text);
     statusBar()->showMessage("生徒予定表をクリップボードにコピーしました", 2000);
 }
@@ -2272,17 +2269,10 @@ QString MainWindow::studentScheduleText(
         endDate);
 }
 
-// 授業記録の一覧から生徒予定表の文字列を組み立てる
-QString MainWindow::studentScheduleTextForEntries(
-    QVector<LessonRecord> entries,
-    const QString &grade,
-    const QString &studentName,
-    const QString &subjectName,
-    const QDate &startDate,
-    const QDate &endDate) const
+// 指定された生徒・教科の授業を、通知で使う日付・時限・教科の行へ変換する。
+QStringList MainWindow::studentScheduleLines(const QVector<LessonRecord> &entries, const QString &grade,
+                                            const QString &studentName, const QString &subjectName) const
 {
-    std::sort(entries.begin(), entries.end(), lessonRecordLess);
-
     QStringList lines;
 
     for (const LessonRecord &entry : entries)
@@ -2305,35 +2295,33 @@ QString MainWindow::studentScheduleTextForEntries(
                      .arg(entry.subject.trimmed());
     }
 
-    if (lines.isEmpty())
-    {
-        return QString();
-    }
+    return lines;
+}
 
-    const QMap<QString, QString> replacements = {
-        {"NAME", studentNameWithHonorific(grade, studentName, false)},
-        {"SCHEDULE", lines.join('\n')},
-        {"Y1", QString::number(startDate.year())},
-        {"M1", QString::number(startDate.month())},
-        {"D1", QString::number(startDate.day())},
-        {"Y2", QString::number(endDate.year())},
-        {"M2", QString::number(endDate.month())},
-        {"D2", QString::number(endDate.day())}
-    };
-    // 差し込んだ生徒名や教科名にマーカーが含まれていても再置換しない。
-    static const QRegularExpression marker("\\{(NAME|SCHEDULE|Y1|M1|D1|Y2|M2|D2)\\}");
-    auto matches = marker.globalMatch(studentScheduleTemplate);
-    QString result;
-    qsizetype offset = 0;
-    while (matches.hasNext())
+// 単独出力も同じ文面生成処理を使う。
+QString MainWindow::studentScheduleTextForEntries(QVector<LessonRecord> entries, const QString &grade,
+                                                 const QString &studentName, const QString &subjectName,
+                                                 const QDate &startDate, const QDate &endDate) const
+{
+    return studentScheduleTextForEntries(std::move(entries), {{grade, studentName}}, subjectName, startDate, endDate);
+}
+
+// 対象生徒ごとの授業行をまとめ、1通分の冒頭文と締めを付ける。
+QString MainWindow::studentScheduleTextForEntries(QVector<LessonRecord> entries,
+                                                 const QList<StudentSchedule::Student> &students,
+                                                 const QString &subjectName,
+                                                 const QDate &startDate, const QDate &endDate) const
+{
+    std::sort(entries.begin(), entries.end(), lessonRecordLess);
+
+    QList<QPair<QString, QString>> sections;
+    for (const auto &[grade, studentName] : students)
     {
-        const auto match = matches.next();
-        result += studentScheduleTemplate.mid(offset, match.capturedStart() - offset);
-        result += replacements.value(match.captured(1));
-        offset = match.capturedEnd();
+        const QStringList lines = studentScheduleLines(entries, grade, studentName, subjectName);
+        if (!lines.isEmpty())
+            sections.append({studentNameWithHonorific(grade, studentName, false), lines.join('\n')});
     }
-    result += studentScheduleTemplate.mid(offset);
-    return result;
+    return studentScheduleTemplate.render(sections, startDate, endDate);
 }
 
 // 授業記録から講師予定表の時限別ブロックを作る

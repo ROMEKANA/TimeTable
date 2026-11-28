@@ -858,6 +858,7 @@ void MainWindow::renderTable()
         loadCell(-1, -1);
     }
     updateScheduleEditModeUi();
+    renderStudentScheduleList();
 }
 
 // 各曜日へ新しい講師列を追加する
@@ -935,12 +936,14 @@ void MainWindow::removeTeacherColumn()
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
         !backupCurrentSchedule()) return;
 
+    const auto before = sentStudentScheduleEntries();
     if (schedule[dayIndex].size() <= 1)
     {
         TeacherColumn &teacher = schedule[dayIndex][0];
         teacher.teacherName.clear();
         initializeTeacherLessons(teacher);
 
+        clearChangedStudentSchedules(before);
         renderTable();
         clearCellEditHistory();
 
@@ -953,6 +956,7 @@ void MainWindow::removeTeacherColumn()
 
     schedule[dayIndex].removeAt(teacherIndex);
 
+    clearChangedStudentSchedules(before);
     renderTable();
     clearCellEditHistory();
 
@@ -1210,7 +1214,7 @@ void MainWindow::updateCell()
         return;
     }
 
-    schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex] = after;
+    setLessonAtCell(selectedRow, selectedColumn, after);
 
     pushCellEdit(selectedRow, selectedColumn, before, after);
 
@@ -1388,7 +1392,7 @@ void MainWindow::clearCell()
         return;
     }
 
-    schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex] = after;
+    setLessonAtCell(selectedRow, selectedColumn, after);
 
     pushCellEdit(selectedRow, selectedColumn, before, after);
 
@@ -1459,6 +1463,7 @@ void MainWindow::renderEntry()
 // 選択中セルの授業データをクリップボードへコピーする
 void MainWindow::copyCell()
 {
+    pendingSentStudentCutDepth = 0;
     updateCell();
     const QString json = lessonToJson(selectedRow, selectedColumn);
 
@@ -1512,7 +1517,24 @@ void MainWindow::pasteCell()
         return;
     }
 
-    schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex] = after;
+    bool sameTimeTeacherMove = false;
+    if (pendingSentStudentCutDepth > 0 && pendingSentStudentCutDepth == undoStack.size())
+    {
+        const CellEditCommand &cut = undoStack.constLast();
+        sameTimeTeacherMove = lessonDataEquals(cut.before, after) &&
+            dayIndexFromColumn(cut.column) == dayIndex && (cut.row != selectedRow || cut.column != selectedColumn) &&
+            periodIndexFromTableRow(cut.row) == periodIndex &&
+            (before.studentGrade != after.studentGrade || before.studentName != after.studentName);
+    }
+    pendingSentStudentCutDepth = 0;
+
+    setLessonAtCell(selectedRow, selectedColumn, after);
+    // 直前に切り取った授業を別の講師の同じ日時へ移したときは、通知内容が元に戻る。
+    if (sameTimeTeacherMove)
+    {
+        sentStudents.add(after.studentGrade, after.studentName);
+        renderStudentScheduleList();
+    }
 
     pushCellEdit(selectedRow, selectedColumn, before, after);
 
@@ -1542,7 +1564,13 @@ void MainWindow::cutCell()
     }
 
     copyCell();
+    const qsizetype previousDepth = undoStack.size();
+    LessonData cut;
+    const bool wasSent = jsonToLesson(lessonToJson(selectedRow, selectedColumn), &cut) &&
+                         sentStudents.contains(cut.studentGrade, cut.studentName);
     clearCell();
+    if (wasSent && undoStack.size() > previousDepth)
+        pendingSentStudentCutDepth = undoStack.size();
 }
 
 // 指定学年の生徒でコンボボックスを更新する
@@ -1662,6 +1690,7 @@ bool MainWindow::saveScheduleToFile()
     }
 
     if (!writeDataFile(currentSchedulePath(), scheduleToJson().toUtf8())) return false;
+    pendingSentStudentCutDepth = 0;
 
     statusBar()->showMessage(
         scheduleMonday.toString("yyyy年M月d日") + "の週を保存しました",
@@ -1782,13 +1811,16 @@ void MainWindow::copyCurrentWeekToNextWeek()
     if (!backupCurrentSchedule()) return;
     const QDate oldMonday = scheduleMonday;
     const QString oldPath = activeSchedulePath;
+    const auto oldSentStudents = sentStudents;
     scheduleMonday = nextMonday;
     activeSchedulePath = targetPath;
+    sentStudents = {};
 
     if (!saveScheduleToFile())
     {
         scheduleMonday = oldMonday;
         activeSchedulePath = oldPath;
+        sentStudents = oldSentStudents;
         return;
     }
 
@@ -1874,8 +1906,7 @@ void MainWindow::copySelectedWeekToCurrentWeek()
     applyScheduleHeaders(sourceDays, sourcePeriods);
     schedule = sourceSchedule;
     scheduleMonday = targetMonday;
-
-
+    sentStudents = {};
 
     renderTable();
     clearCellEditHistory();

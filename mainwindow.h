@@ -3,6 +3,7 @@
 
 #include "manualdocument.h"
 #include "dataIntegrity.h"
+#include "studentSchedule.h"
 #include <QCoreApplication>
 
 #include <QDate>
@@ -22,6 +23,8 @@ class QPainter;
 class QPdfDocument;
 class QPrinter;
 class QRectF;
+class QStandardItemModel;
+class QTextEdit;
 class QTimer;
 class QWidget;
 
@@ -216,7 +219,8 @@ private:
     int schedulePrintAutoShrinkText = 0;
 
     int studentHonorificEnabled = 1;
-    QString studentScheduleTemplate = "お世話になっております\n\n{NAME}の次回予定についてお知らせいたします。\n{SCHEDULE}\n\nにてお組みいたしました。 \n\nご確認のほどよろしくお願いします。";
+    StudentSchedule::TextTemplate studentScheduleTemplate;
+    QString studentScheduleSurnameColor = "#FFC0CB";
     QString studentHonorificDefaultSuffix = "さん";
     QString studentHonorificSpecialGender = "男性";
     QString studentHonorificSpecialSuffix = "くん";
@@ -307,6 +311,8 @@ private:
     bool scheduleEditLocked = true;
 
     QDate scheduleMonday;
+    StudentSchedule::SentStudents sentStudents;
+    qsizetype pendingSentStudentCutDepth = 0; // 送信済み授業を講師間で移動するときの切り取り履歴位置。
     QString activeSchedulePath;
     bool lastScheduleLoadCreated = false;
     mutable SafeStorage safeStorage{QCoreApplication::applicationDirPath()};
@@ -319,6 +325,9 @@ private:
     bool backupCurrentSchedule(); // 未保存の時間割を構造変更前に退避する
     QDate studentScheduleRangeStartDate; // 期間指定出力で確定した開始日をアプリ終了まで保持する
     QDate studentScheduleRangeEndDate; // 期間指定出力で確定した終了日をアプリ終了まで保持する
+    QDate studentScheduleListMonday;
+    QString studentScheduleListPath;
+    bool updatingStudentScheduleSelection = false;
 
     void setupScheduleTab(); // schedule tabの初期表示とデータ読み込みを行う
     void scheduleTabConnects(); // schedule tabのボタンや選択変更を接続する
@@ -391,12 +400,12 @@ private:
     bool jsonToLesson(const QString &json, LessonData *lesson) const; // コピー用JSONから授業データを復元する
 
     // schedule storage
-    bool jsonToScheduleData(const QString &json, QDate *monday, QVector<QVector<TeacherColumn>> *loadedSchedule, QStringList *loadedDays = nullptr, QStringList *loadedPeriods = nullptr) const; // 時間割JSONを週情報と時間割データへ変換する
+    bool jsonToScheduleData(const QString &json, QDate *monday, QVector<QVector<TeacherColumn>> *loadedSchedule, QStringList *loadedDays = nullptr, QStringList *loadedPeriods = nullptr, StudentSchedule::SentStudents *loadedSentStudents = nullptr) const; // 時間割JSONを週情報と時間割データへ変換する
     bool loadScheduleDataFromFile(const QDate &monday, QDate *fileMonday, QVector<QVector<TeacherColumn>> *loadedSchedule, QStringList *loadedDays = nullptr, QStringList *loadedPeriods = nullptr) const; // 指定週の時間割ファイルを読み込む
     void applyScheduleHeaders(const QStringList &loadedDays, const QStringList &loadedPeriods); // 読み込んだ曜日と時限の見出しを反映する
 
     QString scheduleToJson() const; // 現在の時間割全体を保存用JSONへ変換する
-    bool jsonToSchedule(const QString &json); // 保存用JSONを現在の時間割へ読み込む
+    void applyLoadedSchedule(const QDate &monday, const QString &path, const QVector<QVector<TeacherColumn>> &loadedSchedule, const QStringList &loadedDays, const QStringList &loadedPeriods, const StudentSchedule::SentStudents &loadedSentStudents); // 読み込んだ週と送信状態をまとめて適用する
 
     void loadLatestSchedule(); // 起動時に前回または今週の時間割を読み込む
     bool createNewScheduleAfterFailedLoad(const QString &filePath, const QDate &targetMonday); // 読み込めない時間割を退避して同じ週を新規表示する
@@ -408,6 +417,14 @@ private:
     QDate mondayOf(const QDate &date) const; // 指定日を含む週の月曜日を返す
     QString schedulesDirPath() const; // 時間割ファイル保存フォルダのパスを返す
     QString scheduleFilePath(const QDate &monday) const; // 指定週の時間割ファイルパスを作る
+
+    void setupStudentScheduleTab(); // 生徒予定出力タブを初期化する
+    void renderStudentScheduleList(); // 表示中の週と在籍生徒を一覧へ反映する
+    void updateStudentScheduleSelectionUi(); // 選択に応じて操作ボタンと名字の強調を更新する
+    void toggleSelectedStudentSchedulesSent(); // 選択した生徒の送信状態を切り替える
+    QVector<LessonRecord> sentStudentScheduleEntries() const; // 送信済み生徒がいるときだけ変更前の授業一覧を取得する
+    void clearChangedStudentSchedules(const QVector<LessonRecord> &before); // 通知内容が変わった生徒を未送信に戻す
+    QWidget *legacyMainTab(int index) const; // 従来のタブ番号を保存状態とマニュアル用に解決する
 
     // undo
     void undoCellEdit(); // セル編集を1つ元に戻す
@@ -428,6 +445,8 @@ private:
     // student Tab
     void setupStudentTab(); // student tabの初期表示と接続を行う
     void renderStudentList(); // 生徒一覧を再描画する
+    void sortStudentList(QVector<GradeStudents> &students) const; // 設定の学年順と氏名順に揃える
+    void populateStudentList(QStandardItemModel &model) const; // 共通の学年順と氏名で生徒一覧を作る
     void loadStudent(int index); // 生徒一覧の指定行を編集欄へ読み込む
     void renderStudentEntry(); // 選択中の生徒を編集欄へ再表示する
     void clearStudentEntry(); // 生徒編集欄を空に戻す
@@ -516,7 +535,7 @@ private:
     QVector<TeacherDailyPayData> salaryDailyPayDefaults(const QString &teacherName, const QDate &month) const; // 給与明細用の日別支給初期値を作る
     bool editSalaryDailyPays(const QString &teacherName, const QDate &month, QVector<TeacherDailyPayData> *dailyPays); // 日別の業務給や交通費を編集する
     bool selectSalaryStatementData(QString *teacherName, QDate *month, QVector<int> *deductions, QVector<TeacherDailyPayData> *dailyPays); // 給与明細の講師・対象月・控除・日別支給額を入力する
-    void showStudentScheduleOutput(const QString &text); // 生徒予定表をクリップボードと出力欄へ反映する
+    void showStudentScheduleOutput(const QString &text, QTextEdit *output = nullptr); // 生徒予定表をクリップボードと出力欄へ反映する
     void copyStudentScheduleToClipboard(); // 生徒予定表を選択してクリップボードへコピーする
     void copyStudentScheduleForDateRangeToClipboard(); // 期間を指定した生徒予定表をコピーする
     void renderScheduleForPrint(QPrinter *printer); // 時間割表をプリンタへ描画する
@@ -536,6 +555,8 @@ private:
     QString studentScheduleText(const QString &grade, const QString &studentName, const QString &subjectName) const; // 生徒予定表のコピー用テキストを作る
     QString studentScheduleText(const QString &grade, const QString &studentName, const QString &subjectName, const QDate &startDate, const QDate &endDate) const; // 指定期間の生徒予定表のコピー用テキストを作る
     QString studentScheduleTextForEntries(QVector<LessonRecord> entries, const QString &grade, const QString &studentName, const QString &subjectName, const QDate &startDate, const QDate &endDate) const; // 授業一覧と対象期間からテンプレートを適用した生徒予定表を作る
+    QString studentScheduleTextForEntries(QVector<LessonRecord> entries, const QList<StudentSchedule::Student> &students, const QString &subjectName, const QDate &startDate, const QDate &endDate) const; // 複数の生徒を1通の予定表へまとめる
+    QStringList studentScheduleLines(const QVector<LessonRecord> &entries, const QString &grade, const QString &studentName, const QString &subjectName = {}) const; // 生徒へ通知する授業行を抽出する
     int totalScheduleTeacherColumns() const; // 全曜日の講師列数合計を返す
     QRectF schedulePrintContentRect(QPrinter *printer) const; // 時間割印刷の描画範囲を計算する
     qreal schedulePrintLineWidth(QPainter *painter, int width) const; // 印刷設定に合わせた線幅を計算する

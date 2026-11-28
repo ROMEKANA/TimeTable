@@ -35,7 +35,16 @@ bool MainWindow::setLessonAtCell(int row, int column, const LessonData &lesson)
         return false;
     }
 
-    schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex] = lesson;
+    auto &cell = schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
+    const bool affectsStudentSchedule = cell.studentGrade != lesson.studentGrade ||
+        cell.studentName != lesson.studentName || cell.subject.trimmed() != lesson.subject.trimmed();
+    const auto before = affectsStudentSchedule ? sentStudentScheduleEntries() : QVector<LessonRecord>();
+    cell = lesson;
+    if (affectsStudentSchedule)
+    {
+        clearChangedStudentSchedules(before);
+        renderStudentScheduleList();
+    }
 
     return true;
 }
@@ -69,6 +78,7 @@ void MainWindow::undoCellEdit()
         return;
     }
 
+    pendingSentStudentCutDepth = 0;
     const CellEditCommand command = undoStack.takeLast();
 
     if (!setLessonAtCell(command.row, command.column, command.before))
@@ -109,6 +119,7 @@ void MainWindow::redoCellEdit()
         return;
     }
 
+    pendingSentStudentCutDepth = 0;
     const CellEditCommand command = redoStack.takeLast();
 
     if (!setLessonAtCell(command.row, command.column, command.after))
@@ -137,6 +148,7 @@ void MainWindow::redoCellEdit()
 // セル編集のUndo・Redo履歴を消去する
 void MainWindow::clearCellEditHistory()
 {
+    pendingSentStudentCutDepth = 0;
     undoStack.clear();
     redoStack.clear();
 

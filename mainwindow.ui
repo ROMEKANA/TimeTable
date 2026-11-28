@@ -337,6 +337,40 @@
         </item>
        </layout>
       </widget>
+      <widget class="QWidget" name="studentScheduleTab">
+       <attribute name="title">
+        <string>生徒予定出力</string>
+       </attribute>
+       <layout class="QVBoxLayout" name="studentScheduleTabLayout">
+        <item>
+         <widget class="QLabel" name="studentScheduleWeekLabel"/>
+        </item>
+        <item>
+         <layout class="QHBoxLayout" name="studentScheduleOutputLayout" stretch="1,0,1">
+          <item>
+           <widget class="QListView" name="studentScheduleListView">
+            <property name="minimumWidth"><number>220</number></property>
+            <property name="selectionMode"><enum>QAbstractItemView::SelectionMode::ExtendedSelection</enum></property>
+            <property name="editTriggers"><set>QAbstractItemView::EditTrigger::NoEditTriggers</set></property>
+           </widget>
+          </item>
+          <item alignment="Qt::AlignVCenter">
+           <widget class="QPushButton" name="studentScheduleSentButton">
+            <property name="enabled"><bool>false</bool></property>
+            <property name="text"><string>送信完了</string></property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QTextEdit" name="studentScheduleTabOutputTextEdit">
+            <property name="sizePolicy"><sizepolicy hsizetype="Ignored" vsizetype="Expanding"/></property>
+            <property name="acceptRichText"><bool>false</bool></property>
+            <property name="placeholderText"><string>生徒予定表の出力内容をここに表示します</string></property>
+           </widget>
+          </item>
+         </layout>
+        </item>
+       </layout>
+      </widget>
       <widget class="QWidget" name="studentTab">
        <attribute name="title">
         <string>生徒一覧</string>

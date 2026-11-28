@@ -29,7 +29,8 @@ public:
         ScheduleOutputTab = 2,
         GuidanceReportTab = 3,
         SalaryTab = 4,
-        ManualTab = 5
+        ManualTab = 5,
+        StudentScheduleTab = 6
     };
 
     explicit SettingsDialog(const QJsonObject &settings, const QStringList &days, const QStringList &periods, bool scheduleStructureEditable, QWidget *parent = nullptr); // 現在の設定を読み込んで設定画面を構築する

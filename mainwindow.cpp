@@ -146,6 +146,7 @@ MainWindow::MainWindow(const QString &startupScheduleFilePath, QWidget *parent)
 
     setupScheduleTab();
     setupStudentTab();
+    setupStudentScheduleTab();
     setupTeacherTab();
     renderEntry();
     updateEditModeUi();
@@ -224,12 +225,17 @@ void MainWindow::loadApplicationState()
         restoreGeometry(geometry);
     }
 
-    const int tabIndex = root.value("mainTabIndex").toInt(-1);
-
-    if (tabIndex >= 0 && tabIndex < ui->mainTabWidget->count())
+    const QString tabName = root.value("mainTabName").toString();
+    for (int index = 0; index < ui->mainTabWidget->count(); ++index)
     {
-        ui->mainTabWidget->setCurrentIndex(tabIndex);
+        if (ui->mainTabWidget->widget(index)->objectName() == tabName)
+        {
+            ui->mainTabWidget->setCurrentIndex(index);
+            return;
+        }
     }
+    if (QWidget *tab = legacyMainTab(root.value("mainTabIndex").toInt(-1)))
+        ui->mainTabWidget->setCurrentWidget(tab);
 }
 
 // 現在の週・タブ・ウィンドウ状態を保存する
@@ -237,12 +243,24 @@ bool MainWindow::saveApplicationState()
 {
     QJsonObject root;
     root["scheduleMonday"] = scheduleMonday.toString("yyyy-MM-dd");
-    root["mainTabIndex"] = ui->mainTabWidget->currentIndex();
+    QWidget *tab = ui->mainTabWidget->currentWidget();
+    root["mainTabName"] = tab->objectName();
+    const int newTabIndex = ui->mainTabWidget->indexOf(ui->studentScheduleTab);
+    const int index = ui->mainTabWidget->currentIndex();
+    root["mainTabIndex"] = index == newTabIndex ? 0 : index - (index > newTabIndex ? 1 : 0);
     root["scheduleEditLocked"] = scheduleEditLocked;
     root["windowGeometry"] =
         QString::fromLatin1(saveGeometry().toBase64());
 
     return writeDataFile(dataFilePath("appState"), QJsonDocument(root).toJson(QJsonDocument::Indented));
+}
+
+// 保存済みの画面状態と手編集したマニュアルの番号は従来の対応を保つ。
+QWidget *MainWindow::legacyMainTab(int index) const
+{
+    if (index < 0 || index >= ui->mainTabWidget->count() - 1) return nullptr;
+    const int newTabIndex = ui->mainTabWidget->indexOf(ui->studentScheduleTab);
+    return ui->mainTabWidget->widget(index + (index >= newTabIndex ? 1 : 0));
 }
 
 // 指定したデータ名のJSONファイルパスを返す
@@ -354,7 +372,7 @@ void MainWindow::loadMasterData()
         qBound(20, readInt("schedulePrintTeacherHeaderHeight", schedulePrintTeacherHeaderHeight), 500);
     schedulePrintAutoShrinkText =
         qBound(0, readInt("schedulePrintAutoShrinkText", schedulePrintAutoShrinkText), 1);
-    studentScheduleTemplate = root.value("studentScheduleTemplate").toString(studentScheduleTemplate);
+    studentScheduleTemplate = StudentSchedule::TextTemplate::fromSettings(root);
     studentHonorificEnabled =
         qBound(0, readInt("studentHonorificEnabled", studentHonorificEnabled), 1);
     studentHonorificDefaultSuffix =
@@ -432,6 +450,8 @@ void MainWindow::loadMasterData()
         readColor("scheduleSelectedCellColor", scheduleSelectedCellColor);
     scheduleSameStudentCellColor =
         readColor("scheduleSameStudentCellColor", "#FFC0CB");
+    studentScheduleSurnameColor =
+        readColor("studentScheduleSurnameColor", scheduleSameStudentCellColor);
     scheduleSelectedCellTextColor =
         readColor("scheduleSelectedCellTextColor", scheduleSelectedCellTextColor);
     scheduleTextColor =
@@ -614,6 +634,7 @@ void MainWindow::normalizeMasterJson(QJsonObject *root) const
     normalizeColor("scheduleOverCapacityCellColor", scheduleOverCapacityCellColor);
     normalizeColor("scheduleSelectedCellColor", scheduleSelectedCellColor);
     normalizeColor("scheduleSameStudentCellColor", "#FFC0CB");
+    normalizeColor("studentScheduleSurnameColor", root->value("scheduleSameStudentCellColor").toString());
     normalizeColor("scheduleSelectedCellTextColor", scheduleSelectedCellTextColor);
     normalizeColor("scheduleTextColor", scheduleTextColor);
     normalizeColor("scheduleOddRowTextColor", scheduleOddRowTextColor);
@@ -635,10 +656,7 @@ void MainWindow::normalizeMasterJson(QJsonObject *root) const
     normalizeInt("schedulePrintDayHeaderHeight", schedulePrintDayHeaderHeight, 20, 500);
     normalizeInt("schedulePrintTeacherHeaderHeight", schedulePrintTeacherHeaderHeight, 20, 500);
     normalizeInt("schedulePrintAutoShrinkText", schedulePrintAutoShrinkText, 0, 1);
-    if (!root->value("studentScheduleTemplate").isString())
-    {
-        (*root)["studentScheduleTemplate"] = studentScheduleTemplate;
-    }
+    StudentSchedule::TextTemplate::fromSettings(*root).writeSettings(*root);
     normalizeInt("studentHonorificEnabled", studentHonorificEnabled, 0, 1);
     normalizeText("studentHonorificDefaultSuffix", studentHonorificDefaultSuffix);
     normalizeText("studentHonorificSpecialGender", studentHonorificSpecialGender);
@@ -740,7 +758,9 @@ void MainWindow::refreshAfterMasterDataChanged(
         ui->studenGenderComboBox->addItem("");
         ui->studenGenderComboBox->addItems(genders);
 
+        sortStudentList(allStudents);
         clearStudentEntry();
+        renderStudentList();
 
         if (!ui->teacherListView->currentIndex().isValid())
         {
@@ -1352,9 +1372,11 @@ void MainWindow::showSettingsDialog(int initialTab)
         return;
     }
 
+    const auto sentEntriesBefore = scheduleStructureChanged ? sentStudentScheduleEntries() : QVector<LessonRecord>();
     schedule = migratedSchedule;
     days = updatedDays;
     periods = updatedPeriods;
+    if (scheduleStructureChanged) clearChangedStudentSchedules(sentEntriesBefore);
     refreshAfterMasterDataChanged(
         scheduleStructureChanged,
         masterListsChanged);
