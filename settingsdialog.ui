@@ -839,34 +839,10 @@
            <item>
             <widget class="QGroupBox" name="scheduleEditingGroupBox">
              <property name="title">
-              <string>授業メモと履歴の確認</string>
+              <string>編集履歴の確認</string>
              </property>
              <layout class="QFormLayout" name="scheduleEditingFormLayout">
-              <item row="0" column="0">
-               <widget class="QLabel" name="lessonMemoLookbackWeeksLabel">
-                <property name="text">
-                 <string>授業メモをさかのぼる週数</string>
-                </property>
-               </widget>
-              </item>
-              <item row="0" column="1">
-               <widget class="QSpinBox" name="lessonMemoLookbackWeeksSpinBox">
-                <property name="toolTip">
-                 <string>時間割セルの授業メモが空欄のとき、同じ生徒・教科の過去メモを探す週数です。0にすると自動補完しません。
-デフォルト値: 2週</string>
-                </property>
-                <property name="suffix">
-                 <string> 週</string>
-                </property>
-                <property name="maximum">
-                 <number>52</number>
-                </property>
-                <property name="value">
-                 <number>2</number>
-                </property>
-               </widget>
-              </item>
-              <item row="1" column="0" colspan="2">
+              <item row="0" column="0" colspan="2">
                <widget class="QCheckBox" name="scheduleEditConfirmOnHistoryClearCheckBox">
                 <property name="toolTip">
                  <string>曜日・時限・講師列などの変更や週の切り替えで、元に戻す/やり直し履歴が消える前に確認します。オフにすると確認なしで履歴を消します。

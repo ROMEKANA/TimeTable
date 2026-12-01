@@ -280,7 +280,7 @@ void MainWindow::exportSchedulePdf()
 // 講師と日付を選び、日別授業一覧の印刷プレビューを表示する
 void MainWindow::showTeacherDailyPrintPreview()
 {
-    updateCell();
+    if (!updateCell()) return;
 
     QString teacherName;
     QDate date;
@@ -733,7 +733,7 @@ bool MainWindow::selectSalaryStatementData(
         return false;
     }
 
-    updateCell();
+    if (!updateCell()) return false;
 
     QStringList teacherNames;
 
@@ -1056,7 +1056,7 @@ void MainWindow::showGuidanceReportPrintPreview()
 // 選択中セルの授業で指導報告書の印刷プレビューを表示する
 void MainWindow::showSelectedCellGuidanceReportPrintPreview()
 {
-    updateCell();
+    if (!updateCell()) return;
 
     const int row = ui->scheduleTable->currentRow();
     const int column = ui->scheduleTable->currentColumn();
@@ -1121,7 +1121,7 @@ void MainWindow::showSelectedCellGuidanceReportPrintPreview()
 // 選択中セルの授業で指導報告書の印刷画面を開く
 void MainWindow::printSelectedCellGuidanceReport()
 {
-    updateCell();
+    if (!updateCell()) return;
 
     const int row = ui->scheduleTable->currentRow();
     const int column = ui->scheduleTable->currentColumn();
@@ -1189,7 +1189,7 @@ void MainWindow::showStudentScheduleOutput(const QString &text, QTextEdit *outpu
 // 選択した生徒の予定表をクリップボードへコピーする
 void MainWindow::copyStudentScheduleToClipboard()
 {
-    updateCell();
+    if (!updateCell()) return;
 
     QString grade;
     QString studentName;
@@ -1224,7 +1224,7 @@ void MainWindow::copyStudentScheduleToClipboard()
 // 選択した生徒と期間の予定表をクリップボードへコピーする
 void MainWindow::copyStudentScheduleForDateRangeToClipboard()
 {
-    updateCell();
+    if (!updateCell()) return;
 
     QString grade;
     QString studentName;
@@ -1282,7 +1282,7 @@ void MainWindow::copySelectedStudentScheduleToClipboard()
 {
     studentDeselectTimer->stop();
     // 出力後に、直前の再クリックによる選択解除が遅れて実行されるのを防ぐ。
-    updateCell();
+    if (!updateCell()) return;
 
     const QModelIndex modelIndex = ui->studentListView->currentIndex();
 
@@ -1320,7 +1320,7 @@ void MainWindow::copySelectedStudentScheduleToClipboard()
 // 講師一覧で選択中の講師予定表をクリップボードへコピーする
 void MainWindow::copySelectedTeacherScheduleToClipboard()
 {
-    updateCell();
+    if (!updateCell()) return;
 
     const QModelIndex modelIndex = ui->teacherListView->currentIndex();
 
@@ -2700,7 +2700,10 @@ void MainWindow::renderTeacherDailyReportForPrint(
             gradeText = entry->studentGrade.trimmed();
             studentText = entry->studentName.trimmed();
             subjectText = entry->subject.trimmed();
-            lessonMemo = entry->memo.trimmed();
+            if (const auto *subject = studentSubjectFor(entry->studentGrade, entry->studentName, entry->subject))
+            {
+                lessonMemo = subject->lessonMemo.trimmed();
+            }
             nextText = nextLessonText(*entry);
 
             StudentData student;

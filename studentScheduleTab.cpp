@@ -69,7 +69,7 @@ void MainWindow::setupStudentScheduleTab()
     connect(ui->mainTabWidget, &QTabWidget::currentChanged, this, [this]
     {
         if (ui->mainTabWidget->currentWidget() != ui->studentScheduleTab) return;
-        updateCell();
+        if (!updateCell()) return;
         renderStudentScheduleList();
     });
     renderStudentScheduleList();

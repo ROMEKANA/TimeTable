@@ -245,7 +245,6 @@ void SettingsDialog::loadSettings()
     ui->scheduleHorizontalLineWidthSpinBox->setValue(intValue("scheduleHorizontalLineWidth", 1));
     ui->scheduleVerticalSectionLineWidthSpinBox->setValue(intValue("scheduleVerticalSectionLineWidth", 2));
     ui->scheduleHorizontalSectionLineWidthSpinBox->setValue(intValue("scheduleHorizontalSectionLineWidth", 2));
-    ui->lessonMemoLookbackWeeksSpinBox->setValue(intValue("lessonMemoLookbackWeeks", 2));
     acceptedUnlockMethod = EditPassword::normalizeUnlockMethod(intValue("scheduleEditConfirmOnUnlock", EditPassword::Confirmation));
     pendingEditPassword = EditPassword::normalizeStoredValue(intValue("scheduleEditPassword", 0));
     ui->scheduleEditUnlockMethodComboBox->setCurrentIndex(acceptedUnlockMethod);
@@ -356,7 +355,6 @@ void SettingsDialog::collectSettings()
     resultSettings["scheduleHorizontalLineWidth"] = ui->scheduleHorizontalLineWidthSpinBox->value();
     resultSettings["scheduleVerticalSectionLineWidth"] = ui->scheduleVerticalSectionLineWidthSpinBox->value();
     resultSettings["scheduleHorizontalSectionLineWidth"] = ui->scheduleHorizontalSectionLineWidthSpinBox->value();
-    resultSettings["lessonMemoLookbackWeeks"] = ui->lessonMemoLookbackWeeksSpinBox->value();
     resultSettings["scheduleEditConfirmOnUnlock"] = acceptedUnlockMethod;
     resultSettings["scheduleEditPassword"] = pendingEditPassword;
     resultSettings["scheduleEditLockedOnStartup"] = ui->scheduleEditLockedOnStartupCheckBox->isChecked() ? 1 : 0;

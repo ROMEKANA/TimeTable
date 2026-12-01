@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.3.43 LANGUAGES CXX)
+project(TimeTable VERSION 0.3.44 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,9 +14,7 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets Network PrintSupport Pdf P
 
 qt_standard_project_setup()
 
-qt_add_executable(TimeTable
-    WIN32 MACOSX_BUNDLE
-    main.cpp
+set(TIMETABLE_WINDOW_SOURCES
     mainwindow.cpp
     mainwindow.h
     mainwindow.ui
@@ -42,6 +40,8 @@ qt_add_executable(TimeTable
     manualdocument.h
     undo.cpp
 )
+
+qt_add_executable(TimeTable WIN32 MACOSX_BUNDLE main.cpp ${TIMETABLE_WINDOW_SOURCES})
 
 qt_add_translations(
     TARGETS TimeTable
@@ -131,6 +131,16 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_include_directories(StudentScheduleTests PRIVATE ".")
     target_link_libraries(StudentScheduleTests PRIVATE Qt::Core)
     add_test(NAME student-schedule COMMAND StudentScheduleTests)
+
+    # 一時フォルダーのデータを使い、時間割と生徒タブのメモ操作を検証する。
+    qt_add_executable(LessonMemoTests tests/lessonMemoTests.cpp ${TIMETABLE_WINDOW_SOURCES})
+    target_include_directories(LessonMemoTests PRIVATE ".")
+    target_link_libraries(LessonMemoTests PRIVATE Qt::Widgets Qt::PrintSupport Qt::Pdf Qt::PdfWidgets)
+    if(WIN32)
+        target_link_libraries(LessonMemoTests PRIVATE shell32)
+    endif()
+    add_test(NAME lesson-memo COMMAND LessonMemoTests)
+    set_tests_properties(lesson-memo PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
         add_test(NAME updater-safety COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updaterSafetyTests.ps1")

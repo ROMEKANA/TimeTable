@@ -69,7 +69,7 @@ int DataIntegrity::calendarDayOffset(const QString &day)
 // 曜日の重複・逆順・不明な名前を拒否し、旧形式の連続性も保つ。
 bool DataIntegrity::validScheduleDays(const QStringList &days, int version)
 {
-    if (days.isEmpty() || days.size() > 7 || version < 1 || version > 4) return false;
+    if (days.isEmpty() || days.size() > 7 || version < 1 || version > ScheduleVersion) return false;
     int previous = -1;
     for (int i = 0; i < days.size(); ++i)
     {
@@ -84,11 +84,11 @@ bool DataIntegrity::validLesson(const QJsonObject &object)
 {
     const bool modern = object.contains("studentName");
     const QStringList required = modern
-        ? QStringList{"studentName", "studentGrade", "subject", "memo"}
-        : QStringList{"student1Name", "student1Grade", "student1Subject", "student1Memo"};
+        ? QStringList{"studentName", "studentGrade", "subject"}
+        : QStringList{"student1Name", "student1Grade", "student1Subject"};
     for (const QString &key : required)
         if (!object.value(key).isString()) return false;
-    if (!textFields(object, {"student2Name", "student2Grade", "student2Subject", "student2Memo"})) return false;
+    if (!textFields(object, {"student2Name", "student2Grade", "student2Subject"})) return false;
     return !object.contains("maxStudents") || integer(object.value("maxStudents"), 0, 100);
 }
 
@@ -97,7 +97,7 @@ bool DataIntegrity::validDocument(const QByteArray &bytes, const QString &kind)
     const QJsonDocument document = QJsonDocument::fromJson(bytes);
     if (!document.isObject()) return false;
     const QJsonObject root = document.object();
-    if (root.contains("version") && !integer(root.value("version"), 1, kind == "schedule" ? 4 : 2)) return false;
+    if (root.contains("version") && !integer(root.value("version"), 1, kind == "schedule" ? ScheduleVersion : 2)) return false;
     if (kind == "schedule")
     {
         const QDate monday = QDate::fromString(root.value("monday").toString(), "yyyy-MM-dd");
@@ -210,7 +210,7 @@ bool DataIntegrity::validDocument(const QByteArray &bytes, const QString &kind)
                     if (!subject.isObject()) return false;
                     const QJsonObject item = subject.toObject();
                     const QJsonValue name = item.value(item.contains("subjectName") ? "subjectName" : "name");
-                    if (!name.isString() || name.toString().trimmed().isEmpty() ||
+                    if (!name.isString() || name.toString().trimmed().isEmpty() || !textFields(item, {"lessonMemo"}) ||
                         (item.contains("materials") && !strings(item.value("materials")))) return false;
                 }
             }

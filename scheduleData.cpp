@@ -220,8 +220,7 @@ bool MainWindow::lessonDataIsEmpty(const LessonData &lesson) const
 {
     return lesson.studentName.trimmed().isEmpty() &&
            lesson.studentGrade.trimmed().isEmpty() &&
-           lesson.subject.trimmed().isEmpty() &&
-           lesson.memo.trimmed().isEmpty();
+           lesson.subject.trimmed().isEmpty();
 }
 
 // 授業に必要な生徒名または教科が空か確認する
@@ -312,7 +311,6 @@ QVector<LessonRecord> MainWindow::scheduleEntriesFor(
                     entry.studentName = lesson.studentName;
                     entry.studentGrade = lesson.studentGrade;
                     entry.subject = lesson.subject;
-                    entry.memo = lesson.memo;
                     entry.dayIndex = dayIndex;
                     entry.teacherIndex = teacherIndex;
                     entry.periodIndex = periodIndex;
@@ -334,7 +332,6 @@ QString MainWindow::lessonToJson(const LessonData &lesson) const
     object["studentName"] = lesson.studentName;
     object["studentGrade"] = lesson.studentGrade;
     object["subject"] = lesson.subject;
-    object["memo"] = lesson.memo;
     object["maxStudents"] = lesson.maxStudents;
 
     return QString::fromUtf8(
@@ -376,7 +373,6 @@ bool MainWindow::jsonToLesson(const QString &json, LessonData *result) const
     lesson.studentName = object.value(modern ? "studentName" : "student1Name").toString();
     lesson.studentGrade = object.value(modern ? "studentGrade" : "student1Grade").toString();
     lesson.subject = object.value(modern ? "subject" : "student1Subject").toString();
-    lesson.memo = object.value(modern ? "memo" : "student1Memo").toString();
     lesson.maxStudents = object.value("maxStudents").toInt();
     *result = lesson;
     return true;

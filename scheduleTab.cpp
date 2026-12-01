@@ -26,6 +26,7 @@
 #include <QPointF>
 #include <QPushButton>
 #include <QRect>
+#include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QSet>
 #include <QSignalBlocker>
@@ -476,50 +477,38 @@ void MainWindow::scheduleTabConnects()
         this,
         &MainWindow::copySelectedWeekToCurrentWeek);
 
-    connect(
-        ui->student1GradeComboBox,
-        &QComboBox::currentTextChanged,
-        this,
-        [this](const QString &grade)
+    for (QComboBox *comboBox : {ui->student1GradeComboBox, ui->student1ComboBox, ui->student1SubjectComboBox})
+    {
+        connect(comboBox, &QComboBox::currentTextChanged, this, [this, comboBox]()
         {
-            const bool wasLoadingCell = isLoadingCell;
-            isLoadingCell = true;
-            updateStudentComboBox(ui->student1ComboBox, grade);
-            updateSubjectComboBoxForStudent(
-                ui->student1SubjectComboBox,
-                grade,
-                ui->student1ComboBox->currentText());
-            isLoadingCell = wasLoadingCell;
-            if (!wasLoadingCell) scheduleEditorDirty = true;
-        });
+            if (isLoadingCell) return;
 
-    connect(
-        ui->student1ComboBox,
-        &QComboBox::currentTextChanged,
-        this,
-        [this](const QString &studentName)
-        {
-            const bool wasLoadingCell = isLoadingCell;
-            isLoadingCell = true;
-            updateSubjectComboBoxForStudent(
-                ui->student1SubjectComboBox,
-                ui->student1GradeComboBox->currentText(),
-                studentName);
-            isLoadingCell = wasLoadingCell;
-            if (!wasLoadingCell) scheduleEditorDirty = true;
-        });
+            // 連動中の変更は処理せず、保存に失敗した場合は切り替え前の選択へ戻す。
+            const QScopedValueRollback<bool> loading(isLoadingCell, true);
+            if (!saveLessonMemo())
+            {
+                ui->student1GradeComboBox->setCurrentText(lessonMemoTarget.grade);
+                ui->student1ComboBox->setCurrentText(lessonMemoTarget.name);
+                ui->student1SubjectComboBox->setCurrentText(lessonMemoTarget.subject);
+                return;
+            }
 
-    connect(
-        ui->student1SubjectComboBox,
-        &QComboBox::currentTextChanged,
-        this,
-        [this](const QString &)
-        {
-            if (!isLoadingCell) scheduleEditorDirty = true;
+            const QString grade = ui->student1GradeComboBox->currentText();
+            if (comboBox == ui->student1GradeComboBox)
+            {
+                updateStudentComboBox(ui->student1ComboBox, grade);
+            }
+            if (comboBox != ui->student1SubjectComboBox)
+            {
+                updateSubjectComboBoxForStudent(ui->student1SubjectComboBox, grade, ui->student1ComboBox->currentText());
+            }
+
+            scheduleEditorDirty = true;
+            refreshLessonMemo();
         });
+    }
+
     connect(ui->teacherComboBox, &QComboBox::currentTextChanged, this, [this]()
-        { if (!isLoadingCell) scheduleEditorDirty = true; });
-    connect(ui->student1MemoTextEdit, &QTextEdit::textChanged, this, [this]()
         { if (!isLoadingCell) scheduleEditorDirty = true; });
     connect(
         ui->lessonMaxStudentsSpinBox,
@@ -610,11 +599,8 @@ void MainWindow::updateScheduleEditModeUi()
 
     ui->applyCellButton->setText(scheduleEditLocked ? "メモを反映" : "表に反映");
     ui->applyCellButton->setToolTip(
-        scheduleEditLocked ? "授業メモだけを時間割へ反映します" : QString());
-    ui->student1MemoTextEdit->setToolTip(
-        scheduleEditLocked ? "閲覧モード中でも授業メモは変更できます" : QString());
-    ui->saveScheduleButton->setToolTip(
-        scheduleEditLocked ? "授業メモの変更を含む時間割を保存します" : QString());
+        scheduleEditLocked ? "選択中の生徒・教科の授業メモを保存します" : QString());
+    ui->student1MemoTextEdit->setToolTip("同じ生徒・教科の授業で共通のメモです");
 }
 
 // セルを選択しているときだけ、そのセルを対象とする操作を有効にする
@@ -628,9 +614,7 @@ void MainWindow::updateScheduleCellActions()
     ui->student1ComboBox->setEnabled(editable);
     ui->student1SubjectComboBox->setEnabled(editable);
     ui->lessonMaxStudentsSpinBox->setEnabled(editable);
-    ui->student1MemoTextEdit->setEnabled(hasCell);
-    ui->student1MemoTextEdit->setReadOnly(!scheduleMonday.isValid());
-    ui->applyCellButton->setEnabled(hasCell);
+    ui->applyCellButton->setEnabled(hasCell && (!scheduleEditLocked || ui->student1MemoTextEdit->isEnabled()));
     ui->copyCellButton->setEnabled(hasCell);
     ui->cutCellButton->setEnabled(hasCell);
     ui->pasteCellButton->setEnabled(hasCell);
@@ -870,7 +854,7 @@ void MainWindow::addTeacherColumn()
     }
 
     const int oldRow = qMax(0, selectedRow);
-    updateCell();
+    if (!updateCell()) return;
 
     if (!confirmClearCellEditHistory("講師の追加"))
     {
@@ -911,7 +895,7 @@ void MainWindow::removeTeacherColumn()
     }
 
     const int oldRow = selectedRow;
-    updateCell();
+    if (!updateCell()) return;
 
     if (!confirmClearCellEditHistory("講師の削除"))
     {
@@ -974,7 +958,7 @@ void MainWindow::renameTeacherColumn()
         return;
     }
 
-    updateCell();
+    if (!updateCell()) return;
 
     if (!confirmClearCellEditHistory("講師名の変更"))
     {
@@ -1038,8 +1022,13 @@ void MainWindow::loadCell(int row, int column)
     scheduleDeselectTimer->stop();
     scheduleReclickedCell = QPersistentModelIndex();
 
-    // 直前の入力を元のセルへ反映してから、選択座標を切り替える。
-    updateCell();
+    // 保存できなかった場合は元のセルを選び直し、メモの入力を残す。
+    const bool canSwitch = !savingLessonMemo && updateCell();
+    if (!canSwitch)
+    {
+        row = selectedRow;
+        column = selectedColumn;
+    }
 
     const bool hasCell = isValidCellIndex(row, column);
     selectedRow = hasCell ? row : -1;
@@ -1057,6 +1046,8 @@ void MainWindow::loadCell(int row, int column)
         }
     }
 
+    if (!canSwitch) return;
+
     isLoadingCell = true;
 
     if (!hasCell)
@@ -1065,26 +1056,15 @@ void MainWindow::loadCell(int row, int column)
         ui->student1GradeComboBox->setCurrentIndex(-1);
         ui->student1ComboBox->setCurrentIndex(-1);
         ui->student1SubjectComboBox->setCurrentIndex(-1);
-        ui->student1MemoTextEdit->clear();
         ui->lessonMaxStudentsSpinBox->setValue(MaxStudentPerTeacher);
         isLoadingCell = false;
         scheduleEditorDirty = false;
-        updateScheduleCellActions();
+        refreshLessonMemo();
         updateSameStudentHighlight();
         return;
     }
 
-    ui->student1GradeComboBox->clear();
-    ui->student1GradeComboBox->addItem("");
-
-    for (const GradeStudents &gradeStudents : allStudents)
-    {
-        if (!gradeStudents.students.isEmpty())
-        {
-            ui->student1GradeComboBox->addItem(gradeStudents.Grade);
-        }
-    }
-
+    updateScheduleGradeComboBox({});
     updateTeacherComboBox(ui->teacherComboBox);
 
     ui->student1SubjectComboBox->clear();
@@ -1102,7 +1082,6 @@ void MainWindow::loadCell(int row, int column)
 
     isLoadingCell = false;
     scheduleEditorDirty = false;
-    updateScheduleCellActions();
     updateSameStudentHighlight();
 }
 
@@ -1143,18 +1122,13 @@ void MainWindow::updateSameStudentHighlight()
     ui->scheduleTable->viewport()->update();
 }
 
-// 編集欄の内容を選択中セルの授業データへ反映する
-void MainWindow::updateCell()
+// 編集中の共通メモを保存してから、時間割に属する入力だけをセルに反映する。
+bool MainWindow::updateCell()
 {
-    if (isLoadingCell || !scheduleEditorDirty || !scheduleMonday.isValid())
-    {
-        return;
-    }
-
-    if (!isValidCellIndex(selectedRow, selectedColumn))
-    {
-        return;
-    }
+    if (isLoadingCell) return true;
+    if (!saveLessonMemo()) return false;
+    if (scheduleEditLocked || !scheduleEditorDirty || !scheduleMonday.isValid()) return true;
+    if (!isValidCellIndex(selectedRow, selectedColumn)) return true;
 
     const int dayIndex = dayIndexFromColumn(selectedColumn);
     const int teacherIndex = teacherIndexFromColumn(selectedColumn);
@@ -1165,159 +1139,69 @@ void MainWindow::updateCell()
         schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
 
     LessonData after;
+    after.studentName = ui->student1ComboBox->currentText();
+    after.studentGrade = ui->student1GradeComboBox->currentText();
+    after.subject = ui->student1SubjectComboBox->currentText();
 
-    if (scheduleEditLocked)
+    if (!lessonDataIsEmpty(after))
     {
-        after = before;
-        after.memo = ui->student1MemoTextEdit->toPlainText();
-    }
-    else
-    {
-        after.studentName = ui->student1ComboBox->currentText();
-        after.studentGrade = ui->student1GradeComboBox->currentText();
-        after.subject = ui->student1SubjectComboBox->currentText();
-        after.memo = ui->student1MemoTextEdit->toPlainText();
-
-        if (lessonDataIsEmpty(before) && after.memo.trimmed().isEmpty() &&
-            !after.studentGrade.trimmed().isEmpty() &&
-            !after.studentName.trimmed().isEmpty() &&
-            !after.subject.trimmed().isEmpty())
-        {
-            after.memo = recentLessonMemo(
-                after.studentGrade,
-                after.studentName,
-                after.subject,
-                scheduleMonday.addDays(DataIntegrity::calendarDayOffset(days.value(dayIndex))));
-
-            if (!after.memo.isEmpty())
-            {
-                ui->student1MemoTextEdit->setPlainText(after.memo);
-                statusBar()->showMessage("直近の授業メモを反映しました", 2000);
-            }
-        }
-
-        if (!lessonDataIsEmpty(after))
-        {
-            after.maxStudents =
-                ui->lessonMaxStudentsSpinBox->value() >= MaxStudentPerTeacher
-                    ? 0
-                    : qBound(
-                          1,
-                          ui->lessonMaxStudentsSpinBox->value(),
-                          MaxStudentPerTeacher);
-        }
+        const int capacity = ui->lessonMaxStudentsSpinBox->value();
+        after.maxStudents = capacity >= MaxStudentPerTeacher ? 0 : qBound(1, capacity, MaxStudentPerTeacher);
     }
 
-    if (lessonDataEquals(before, after))
-    {
-        scheduleEditorDirty = false;
-        return;
-    }
+    scheduleEditorDirty = false;
+    if (lessonDataEquals(before, after)) return true;
 
     setLessonAtCell(selectedRow, selectedColumn, after);
-
     pushCellEdit(selectedRow, selectedColumn, before, after);
 
     const int firstRow = tableRowOf(periodIndex, 0);
-
     for (int studentRow = 0; studentRow < MaxStudentPerTeacher; ++studentRow)
     {
         renderCell(firstRow + studentRow, selectedColumn);
     }
-    scheduleEditorDirty = false;
+
     updateSameStudentHighlight();
+    return true;
 }
 
-// 指定授業より前にある同じ生徒・教科の最新メモを探す
-QString MainWindow::recentLessonMemo(
-    const QString &studentGrade,
-    const QString &studentName,
-    const QString &subject,
-    const QDate &beforeDate) const
+// 選択中のセルと学年・生徒・教科から、現在の共通メモを表示する。
+void MainWindow::refreshLessonMemo()
 {
-    if (lessonMemoLookbackWeeks <= 0 || !beforeDate.isValid())
+    lessonMemoTarget = {
+        ui->student1GradeComboBox->currentText(),
+        ui->student1ComboBox->currentText(),
+        ui->student1SubjectComboBox->currentText()
+    };
+
+    const StudentSubjectData *subject = nullptr;
+    if (isValidCellIndex(selectedRow, selectedColumn))
     {
-        return QString();
+        const auto &[grade, name, subjectName] = lessonMemoTarget;
+        subject = studentSubjectFor(grade, name, subjectName);
     }
 
-    const QString targetGrade = studentGrade.trimmed();
-    const QString targetStudentName = studentName.trimmed();
-    const QString targetSubject = subject.trimmed();
+    ui->student1MemoTextEdit->setPlainText(subject ? subject->lessonMemo : QString());
+    displayedLessonMemo = ui->student1MemoTextEdit->toPlainText();
+    ui->student1MemoTextEdit->setEnabled(subject != nullptr);
+    updateScheduleCellActions();
+}
 
-    if (targetGrade.isEmpty() ||
-        targetStudentName.isEmpty() ||
-        targetSubject.isEmpty())
-    {
-        return QString();
-    }
+// 未変更のメモは書き込まず、保存に失敗した場合は入力を残す。
+bool MainWindow::saveLessonMemo()
+{
+    const QString input = ui->student1MemoTextEdit->toPlainText();
+    if (input == displayedLessonMemo) return true;
+    if (savingLessonMemo) return false;
 
-    const QDate earliestDate = beforeDate.addDays(-7 * lessonMemoLookbackWeeks);
-    const QDate earliestMonday = mondayOf(earliestDate);
-    LessonRecord latestLesson;
-    bool found = false;
+    // 保存エラーのダイアログを閉じるまでは、同じ入力の保存を重ねない。
+    const QScopedValueRollback<bool> saving(savingLessonMemo, true);
+    const auto &[grade, name, subject] = lessonMemoTarget;
+    if (!saveStudentSubjectLessonMemo(grade, name, subject, input)) return false;
 
-    for (QDate weekMonday = mondayOf(beforeDate);
-         weekMonday >= earliestMonday;
-         weekMonday = weekMonday.addDays(-7))
-    {
-        QVector<QVector<TeacherColumn>> weekSchedule;
-        QStringList weekDays;
-        QStringList weekPeriods;
-
-        if (weekMonday == scheduleMonday)
-        {
-            weekSchedule = schedule;
-            weekDays = days;
-            weekPeriods = periods;
-        }
-        else
-        {
-            QDate loadedMonday;
-
-            if (!loadScheduleDataFromFile(
-                    weekMonday,
-                    &loadedMonday,
-                    &weekSchedule,
-                    &weekDays,
-                    &weekPeriods))
-            {
-                continue;
-            }
-        }
-
-        const QVector<LessonRecord> entries =
-            scheduleEntriesFor(
-                weekMonday,
-                weekSchedule,
-                weekDays,
-                weekPeriods);
-
-        for (const LessonRecord &entry : entries)
-        {
-            if (entry.date < earliestDate || entry.date >= beforeDate ||
-                entry.studentGrade.trimmed() != targetGrade ||
-                entry.studentName.trimmed() != targetStudentName ||
-                entry.subject.trimmed() != targetSubject ||
-                entry.memo.trimmed().isEmpty())
-            {
-                continue;
-            }
-
-            const bool newer =
-                !found ||
-                entry.date > latestLesson.date ||
-                (entry.date == latestLesson.date &&
-                 entry.periodIndex > latestLesson.periodIndex);
-
-            if (newer)
-            {
-                latestLesson = entry;
-                found = true;
-            }
-        }
-    }
-
-    return found ? latestLesson.memo : QString();
+    displayedLessonMemo = input;
+    statusBar()->showMessage("授業メモを保存しました", 2000);
+    return true;
 }
 
 // 指定セルの文字列と背景色を授業データから描画する
@@ -1376,6 +1260,8 @@ void MainWindow::clearCell()
     {
         return;
     }
+
+    if (!saveLessonMemo()) return;
 
     const int dayIndex = dayIndexFromColumn(selectedColumn);
     const int teacherIndex = teacherIndexFromColumn(selectedColumn);
@@ -1449,7 +1335,6 @@ void MainWindow::renderEntry()
     }
 
     ui->student1SubjectComboBox->setCurrentText(lesson.subject);
-    ui->student1MemoTextEdit->setPlainText(lesson.memo);
     ui->lessonMaxStudentsSpinBox->setMaximum(qMax(1, MaxStudentPerTeacher));
     ui->lessonMaxStudentsSpinBox->setValue(
         lesson.maxStudents > 0
@@ -1458,13 +1343,14 @@ void MainWindow::renderEntry()
 
     isLoadingCell = wasLoadingCell;
     scheduleEditorDirty = false;
+    refreshLessonMemo();
 }
 
 // 選択中セルの授業データをクリップボードへコピーする
 void MainWindow::copyCell()
 {
+    if (!updateCell()) return;
     pendingSentStudentCutDepth = 0;
-    updateCell();
     const QString json = lessonToJson(selectedRow, selectedColumn);
 
     if (json.isEmpty())
@@ -1508,7 +1394,7 @@ void MainWindow::pasteCell()
         return;
     }
 
-    updateCell();
+    if (!updateCell()) return;
     const LessonData before =
         schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
 
@@ -1563,6 +1449,7 @@ void MainWindow::cutCell()
         return;
     }
 
+    if (!updateCell()) return;
     copyCell();
     const qsizetype previousDepth = undoStack.size();
     LessonData cut;
@@ -1571,6 +1458,20 @@ void MainWindow::cutCell()
     clearCell();
     if (wasSent && undoStack.size() > previousDepth)
         pendingSentStudentCutDepth = undoStack.size();
+}
+
+// 生徒がいる学年を並べ、旧時間割で選択中の学年も表示できるようにする。
+void MainWindow::updateScheduleGradeComboBox(const QString &currentGrade)
+{
+    auto *comboBox = ui->student1GradeComboBox;
+    comboBox->clear();
+    comboBox->addItem("");
+    for (const GradeStudents &group : allStudents)
+    {
+        if (!group.students.isEmpty()) comboBox->addItem(group.Grade);
+    }
+    if (comboBox->findText(currentGrade) < 0) comboBox->addItem(currentGrade);
+    comboBox->setCurrentText(currentGrade);
 }
 
 // 指定学年の生徒でコンボボックスを更新する
@@ -1649,6 +1550,20 @@ void MainWindow::updateSubjectComboBoxForStudent(
     }
 }
 
+// 生徒の再読込や削除後も、旧時間割の表示を保ちながらメモの参照先を更新する。
+void MainWindow::refreshScheduleStudentChoices()
+{
+    if (isValidCellIndex(selectedRow, selectedColumn))
+    {
+        const QScopedValueRollback<bool> loading(isLoadingCell, true);
+        const QString grade = ui->student1GradeComboBox->currentText();
+        updateScheduleGradeComboBox(grade);
+        updateStudentComboBox(ui->student1ComboBox, grade, true);
+        updateSubjectComboBoxForStudent(ui->student1SubjectComboBox, grade, ui->student1ComboBox->currentText(), true);
+    }
+    refreshLessonMemo();
+}
+
 // 登録済み講師でコンボボックスを更新する
 void MainWindow::updateTeacherComboBox(QComboBox *comboBox)
 {
@@ -1678,7 +1593,7 @@ void MainWindow::updateTeacherComboBox(QComboBox *comboBox)
 // 現在の時間割を対象週のファイルへ保存する
 bool MainWindow::saveScheduleToFile()
 {
-    updateCell();
+    if (!updateCell()) return false;
 
     if (!scheduleMonday.isValid())
     {
@@ -1763,7 +1678,7 @@ void MainWindow::copyCurrentWeekToNextWeek()
         return;
     }
 
-    updateCell();
+    if (!updateCell()) return;
 
     const QDate nextMonday = scheduleMonday.addDays(7);
 
@@ -1838,7 +1753,7 @@ void MainWindow::copySelectedWeekToCurrentWeek()
         return;
     }
 
-    updateCell();
+    if (!updateCell()) return;
 
     if (!scheduleMonday.isValid())
     {

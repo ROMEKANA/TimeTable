@@ -163,7 +163,7 @@ void MainWindow::recreateGuidanceReportPdfDocument()
 // 指導報告書PDFタブを最新の時間割内容へ更新する
 void MainWindow::activateGuidanceReportPdfTab()
 {
-    updateCell();
+    if (!updateCell()) return;
     refreshGuidanceReportTeacherList();
 }
 

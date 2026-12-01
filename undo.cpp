@@ -11,7 +11,6 @@ bool MainWindow::lessonDataEquals(const LessonData &a, const LessonData &b) cons
     return a.studentName == b.studentName &&
            a.studentGrade == b.studentGrade &&
            a.subject == b.subject &&
-           a.memo == b.memo &&
            a.maxStudents == b.maxStudents;
 }
 
@@ -71,7 +70,7 @@ void MainWindow::undoCellEdit()
         return;
     }
 
-    updateCell();
+    if (!updateCell()) return;
 
     if (undoStack.isEmpty())
     {
@@ -112,7 +111,7 @@ void MainWindow::redoCellEdit()
         return;
     }
 
-    updateCell();
+    if (!updateCell()) return;
 
     if (redoStack.isEmpty())
     {
@@ -208,7 +207,7 @@ bool MainWindow::scheduleMatchesSavedFile()
 // 未保存の時間割を保存するか確認する
 bool MainWindow::confirmSaveScheduleChanges(const QString &operationName)
 {
-    updateCell();
+    if (!updateCell()) return false;
 
     if (scheduleMatchesSavedFile())
     {

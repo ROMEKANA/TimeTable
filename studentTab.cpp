@@ -6,6 +6,7 @@
 #include <QItemSelectionModel>
 #include <QComboBox>
 #include <QFile>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -23,6 +24,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <optional>
 
 namespace
 {
@@ -148,6 +150,25 @@ namespace
 		return result;
 	}
 
+	// 教材欄に現れる同名教科の順番で、保存済みのメモを一つずつ引き継ぐ。
+	void preserveLessonMemos(QVector<StudentSubjectData> &edited, const QVector<StudentSubjectData> &registered)
+	{
+		QHash<QString, QList<QString>> memos;
+		for (const StudentSubjectData &subject : registered)
+		{
+			memos[subject.subjectName.trimmed()].append(subject.lessonMemo);
+		}
+
+		for (StudentSubjectData &subject : edited)
+		{
+			auto existing = memos.find(subject.subjectName);
+			if (existing != memos.end() && !existing->isEmpty())
+			{
+				subject.lessonMemo = existing->takeFirst();
+			}
+		}
+	}
+
 	// 生徒データを保存用JSONへ変換する
 	QJsonObject studentToJson(const StudentData &student)
 	{
@@ -164,6 +185,7 @@ namespace
 		{
 			QJsonObject subjectObject;
 			subjectObject["subjectName"] = subject.subjectName;
+			subjectObject["lessonMemo"] = subject.lessonMemo;
 
 			QJsonArray materials;
 
@@ -209,6 +231,8 @@ namespace
 				subject.subjectName =
 					subjectObject.value("subjectName").toString(
 						subjectObject.value("name").toString());
+				subject.lessonMemo = subjectObject.value("lessonMemo").toString();
+				// 旧データに項目がなければ空欄として扱う。
 
 				for (const QJsonValue &materialValue :
 					 subjectObject.value("materials").toArray())
@@ -248,7 +272,43 @@ namespace
 		return -1;
 	}
 
-	// 2つの教科・教材一覧の内容と順序が同じか確認する
+	struct StudentSubjectPosition
+	{
+		int grade;
+		qsizetype student;
+		qsizetype subject;
+	};
+
+	// 教材・授業メモの参照と保存で、同じ生徒の最初の同名教科を探す。
+	std::optional<StudentSubjectPosition> findStudentSubject(
+		const QVector<GradeStudents> &students, const QString &grade,
+		const QString &studentName, const QString &subjectName)
+	{
+		const QString name = studentName.trimmed();
+		if (grade.isEmpty() || name.isEmpty() || subjectName.isEmpty()) return std::nullopt;
+
+		for (int gradeIndex = 0; gradeIndex < students.size(); ++gradeIndex)
+		{
+			if (students[gradeIndex].Grade != grade) continue;
+
+			const auto &group = students[gradeIndex].students;
+			for (qsizetype i = 0; i < group.size(); ++i)
+			{
+				if (group[i].Name.trimmed() != name) continue;
+
+				const auto &subjects = group[i].subjects;
+				for (qsizetype j = 0; j < subjects.size(); ++j)
+				{
+					if (subjects[j].subjectName == subjectName) return StudentSubjectPosition{gradeIndex, i, j};
+				}
+				return std::nullopt;
+			}
+		}
+
+		return std::nullopt;
+	}
+
+	// 生徒タブで編集する教科名・教材とその順序を比較する。
 	bool studentSubjectsEqual(
 		const QVector<StudentSubjectData> &a,
 		const QVector<StudentSubjectData> &b)
@@ -745,6 +805,8 @@ void MainWindow::removeStudent()
 		return;
 	}
 
+	if (!saveLessonMemo()) return;
+
 	const auto previousStudents = allStudents;
 	allStudents[gradeIndex].students.removeAt(studentIndex);
 
@@ -766,18 +828,7 @@ void MainWindow::removeStudent()
 	renderStudentList();
 	clearStudentEntry();
 
-	const bool wasLoadingCell = isLoadingCell;
-	isLoadingCell = true;
-	updateStudentComboBox(
-		ui->student1ComboBox,
-		ui->student1GradeComboBox->currentText(),
-		true);
-	updateSubjectComboBoxForStudent(
-		ui->student1SubjectComboBox,
-		ui->student1GradeComboBox->currentText(),
-		ui->student1ComboBox->currentText(),
-		true);
-	isLoadingCell = wasLoadingCell;
+	refreshScheduleStudentChoices();
 
 	statusBar()->showMessage("生徒を削除しました", 2000);
 }
@@ -837,6 +888,8 @@ bool MainWindow::saveStudentFromEditor()
 {
 	studentDeselectTimer->stop();
 
+	if (!saveLessonMemo()) return false;
+
 	const bool isUpdate =
 		loadedStudentGradeIndex >= 0 &&
 		loadedStudentGradeIndex < allStudents.size() &&
@@ -848,6 +901,12 @@ bool MainWindow::saveStudentFromEditor()
 
 	StudentData student = studentFromEditor();
 	QString grade = ui->studentGradeComboBox->currentText();
+
+	if (isUpdate)
+	{
+		// 時間割で更新または削除されたメモも反映するため、現在の登録データを使う。
+		preserveLessonMemos(student.subjects, allStudents[loadedStudentGradeIndex].students[loadedStudentIndex].subjects);
+	}
 
 	if (scheduleEditLocked)
 	{
@@ -958,19 +1017,6 @@ bool MainWindow::saveStudentFromEditor()
 		}
 	}
 
-	const bool wasLoadingCell = isLoadingCell;
-	isLoadingCell = true;
-	updateStudentComboBox(
-		ui->student1ComboBox,
-		ui->student1GradeComboBox->currentText(),
-		true);
-	updateSubjectComboBoxForStudent(
-		ui->student1SubjectComboBox,
-		ui->student1GradeComboBox->currentText(),
-		ui->student1ComboBox->currentText(),
-		true);
-	isLoadingCell = wasLoadingCell;
-
 	statusBar()->showMessage(
 		isUpdate ? "生徒データを変更しました" : "生徒を追加しました",
 		2000);
@@ -1021,6 +1067,7 @@ void MainWindow::loadStudent()
 		}
 	}
 	sortStudentList(allStudents);
+	refreshScheduleStudentChoices();
 }
 
 // 指定した生徒に登録された教科名を返す
@@ -1056,22 +1103,31 @@ QStringList MainWindow::materialNamesForStudentSubject(
 	const QString &studentName,
 	const QString &subjectName) const
 {
-	StudentData student;
+	const StudentSubjectData *subject = studentSubjectFor(grade, studentName, subjectName);
+	return subject ? subject->materials : QStringList();
+}
 
-	if (!findStudentData(grade, studentName, &student))
-	{
-		return {};
-	}
+// 生徒データの現在値を参照し、重複教科があれば最初の登録を使う。
+const StudentSubjectData *MainWindow::studentSubjectFor(const QString &grade, const QString &studentName, const QString &subjectName) const
+{
+	const auto position = findStudentSubject(allStudents, grade, studentName, subjectName);
+	if (!position) return nullptr;
 
-	for (const StudentSubjectData &subject : student.subjects)
-	{
-		if (subject.subjectName == subjectName)
-		{
-			return subject.materials;
-		}
-	}
+	return &allStudents[position->grade].students[position->student].subjects[position->subject];
+}
 
-	return {};
+// 既存の安全な保存処理が成功してから、メモリ上の生徒データを確定する。
+bool MainWindow::saveStudentSubjectLessonMemo(const QString &grade, const QString &studentName, const QString &subjectName, const QString &memo)
+{
+	const auto position = findStudentSubject(allStudents, grade, studentName, subjectName);
+	if (!position) return false;
+
+	auto updatedStudents = allStudents;
+	updatedStudents[position->grade].students[position->student].subjects[position->subject].lessonMemo = memo;
+	if (!saveStudentsToFile(updatedStudents)) return false;
+
+	allStudents = std::move(updatedStudents);
+	return true;
 }
 
 // 学校一覧を再読込して選択肢を更新する

@@ -40,7 +40,6 @@ struct LessonData
     QString studentName;
     QString studentGrade;
     QString subject;
-    QString memo;
     int maxStudents = 0;
 };
 
@@ -53,7 +52,6 @@ struct LessonRecord
     QString studentName;
     QString studentGrade;
     QString subject;
-    QString memo;
     int dayIndex;
     int teacherIndex;
     int periodIndex;
@@ -94,6 +92,7 @@ struct StudentSubjectData
 {
     QString subjectName;
     QStringList materials;
+    QString lessonMemo; // この生徒・教科の授業で共通して使う指示
 };
 
 struct StudentData
@@ -234,7 +233,6 @@ private:
     QString guidanceReportPdfOutputDir = "C:/SCAN/分割後";
     int guidanceReportPdfRemoveSpacesFromAutoInput = 1;
     int studentSelectionVisibleRowCount = 10;
-    int lessonMemoLookbackWeeks = 2;
     int scheduleEditConfirmOnUnlock = 1;
     int scheduleEditLockedOnStartup = 1;
     int scheduleEditPassword = 0;
@@ -308,6 +306,15 @@ private:
     TeacherData loadedTeacher{};
     bool isLoadingCell = false;
     bool scheduleEditorDirty = false;
+    struct LessonMemoTarget
+    {
+        QString grade;
+        QString name;
+        QString subject;
+    };
+    LessonMemoTarget lessonMemoTarget; // コンボボックスの変更前に、入力中のメモを保存する対象
+    QString displayedLessonMemo; // 表示直後の入力欄の文字列
+    bool savingLessonMemo = false;
     bool scheduleEditLocked = true;
 
     QDate scheduleMonday;
@@ -349,8 +356,9 @@ private:
 
     void loadCell(int row, int column); // 選択セルの内容を編集欄へ読み込む
     void updateSameStudentHighlight(); // 選択中の生徒の授業セルを再計算する
-    void updateCell(); // 編集欄の内容を選択セルへ反映する
-    QString recentLessonMemo(const QString &studentGrade, const QString &studentName, const QString &subject, const QDate &beforeDate) const; // 指定授業より前にある同じ生徒・教科の直近メモを返す
+    bool updateCell(); // 共通メモを保存し、残りの編集内容を選択セルへ反映する
+    void refreshLessonMemo(); // 現在の学年・生徒・教科に合わせて授業メモ欄を更新する
+    bool saveLessonMemo(); // 切り替え前の対象に入力中の授業メモを保存する
     void renderCell(int row, int column); // 指定セルの表示文字と背景色を更新する
     void clearCell(); // 選択セルの授業データを空にする
     void renderEntry(); // 選択セルの授業データを編集欄へ表示する
@@ -359,8 +367,10 @@ private:
     void pasteCell(); // クリップボードの授業データを選択セルへ貼り付ける
     void cutCell(); // 選択セルの授業データを切り取る
 
+    void updateScheduleGradeComboBox(const QString &currentGrade); // 登録済みの学年と、時間割側の現在の学年を表示する
     void updateStudentComboBox(QComboBox *comboBox, const QString &grade, bool preserveMissingCurrent = false); // 学年に応じた生徒候補を更新する
     void updateSubjectComboBoxForStudent(QComboBox *comboBox, const QString &grade, const QString &studentName, bool preserveMissingCurrent = false); // 生徒に登録された教科候補を更新する
+    void refreshScheduleStudentChoices(); // 生徒データの変更後に時間割の選択肢とメモを更新する
     void updateTeacherComboBox(QComboBox *comboBox); // 講師候補のコンボボックスを更新する
 
     bool saveScheduleToFile(); // 現在の時間割を週別ファイルへ保存する
@@ -460,6 +470,8 @@ private:
     void saveStudent(); // 生徒編集欄の内容を追加または更新する
     void loadStudent(); // 生徒データファイルを読み込む
     bool saveStudentsToFile(const QVector<GradeStudents> &allStudents); // 生徒データをファイルへ保存する
+    const StudentSubjectData *studentSubjectFor(const QString &grade, const QString &studentName, const QString &subjectName) const; // 生徒に登録された最初の同名教科を参照する
+    bool saveStudentSubjectLessonMemo(const QString &grade, const QString &studentName, const QString &subjectName, const QString &memo); // ファイル保存が成功したときだけ教科別メモを更新する
     QStringList subjectNamesForStudent(const QString &grade, const QString &studentName) const; // 生徒に登録された教科名一覧を返す
     QStringList materialNamesForStudentSubject(const QString &grade, const QString &studentName, const QString &subjectName) const; // 生徒と教科に登録された教材名一覧を返す
     void copySelectedStudentScheduleToClipboard(); // 生徒一覧で選択中の生徒予定表をコピーする

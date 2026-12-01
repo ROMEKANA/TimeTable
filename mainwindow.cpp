@@ -401,8 +401,6 @@ void MainWindow::loadMasterData()
         qBound(0, readInt("guidanceReportPdfRemoveSpacesFromAutoInput", guidanceReportPdfRemoveSpacesFromAutoInput), 1);
     studentSelectionVisibleRowCount =
         qBound(1, readInt("studentSelectionVisibleRowCount", studentSelectionVisibleRowCount), 30);
-    lessonMemoLookbackWeeks =
-        qBound(0, readInt("lessonMemoLookbackWeeks", lessonMemoLookbackWeeks), 52);
     scheduleEditConfirmOnUnlock = root.value("scheduleEditConfirmOnUnlock").toInt(EditPassword::Confirmation);
     scheduleEditPassword = root.value("scheduleEditPassword").toInt(0);
     scheduleEditLockedOnStartup =
@@ -671,7 +669,6 @@ void MainWindow::normalizeMasterJson(QJsonObject *root) const
     normalizeText("guidanceReportPdfOutputDir", guidanceReportPdfOutputDir);
     normalizeInt("guidanceReportPdfRemoveSpacesFromAutoInput", guidanceReportPdfRemoveSpacesFromAutoInput, 0, 1);
     normalizeInt("studentSelectionVisibleRowCount", studentSelectionVisibleRowCount, 1, 30);
-    normalizeInt("lessonMemoLookbackWeeks", lessonMemoLookbackWeeks, 0, 52);
     (*root)["scheduleEditConfirmOnUnlock"] = EditPassword::normalizeUnlockMethod(
         root->value("scheduleEditConfirmOnUnlock").toInt(EditPassword::Confirmation));
     (*root)["scheduleEditPassword"] = EditPassword::normalizeStoredValue(root->value("scheduleEditPassword").toInt(0));
@@ -705,6 +702,7 @@ void MainWindow::normalizeMasterJson(QJsonObject *root) const
 bool MainWindow::saveMasterJson(const QJsonObject &root)
 {
     QJsonObject normalizedRoot = root;
+    normalizedRoot.remove("lessonMemoLookbackWeeks");
     normalizeMasterJson(&normalizedRoot);
 
     if (masterLoadFailed)
@@ -944,7 +942,6 @@ void MainWindow::showMasterDataDialog()
         {"guidanceReportPdfOutputDir", "【指導報告書PDF】分割後の保存先フォルダ", MasterFieldType::Text, 0, 0, 0, 0.0, 0.0, 0.0, guidanceReportPdfOutputDir},
         {"guidanceReportPdfRemoveSpacesFromAutoInput", "【指導報告書PDF】自動入力時に名前・教科の空白を削除（0=オフ、1=オン）", MasterFieldType::Int, guidanceReportPdfRemoveSpacesFromAutoInput, 0, 1},
         {"studentSelectionVisibleRowCount", "【選択ダイアログ】生徒名・教科リスト表示行数", MasterFieldType::Int, studentSelectionVisibleRowCount, 1, 30},
-        {"lessonMemoLookbackWeeks", "【授業メモ】空欄時にさかのぼる週数（0でオフ）", MasterFieldType::Int, lessonMemoLookbackWeeks, 0, 52},
 
         {"scheduleEditLockedOnStartup", "【編集ロック】アプリの起動時、閲覧モードに固定する（オフの場合は終了時の状態を保存）", MasterFieldType::Bool, scheduleEditLockedOnStartup},
 
@@ -1279,7 +1276,7 @@ void MainWindow::showSettingsDialog(int initialTab)
 
     if (scheduleStructureChanged && !ensureScheduleEditable("時間割の構成変更")) return;
 
-    updateCell();
+    if (!updateCell()) return;
 
     if (masterListsChanged &&
         (!confirmStudentEditorChanges() || !confirmTeacherEditorChanges()))

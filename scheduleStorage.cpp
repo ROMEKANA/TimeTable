@@ -88,7 +88,7 @@ QString MainWindow::scheduleToJson() const
     }
 
     QJsonObject root;
-    root["version"] = 4;
+    root["version"] = DataIntegrity::ScheduleVersion;
     root["monday"] = scheduleMonday.toString("yyyy-MM-dd");
     root["days"] = scheduleStringListToJsonArray(days);
     root["periods"] = scheduleStringListToJsonArray(periods);
@@ -145,7 +145,6 @@ bool MainWindow::jsonToScheduleData(
                     second.studentName = legacy.value("student2Name").toString();
                     second.studentGrade = legacy.value("student2Grade").toString();
                     second.subject = legacy.value("student2Subject").toString();
-                    second.memo = legacy.value("student2Memo").toString();
                     lessons.append(second);
                 }
                 // 現在の人数設定を超えた実データは切り捨てず、読込を中止する。
@@ -418,7 +417,7 @@ void MainWindow::switchScheduleWeek(const QDate &date)
         return;
     }
 
-    updateCell();
+    if (!updateCell()) return;
 
     if (!confirmClearCellEditHistory("週の切り替え"))
     {
