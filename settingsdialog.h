@@ -22,15 +22,18 @@ class SettingsDialog : public QDialog
     Q_OBJECT
 
 public:
+    // 番号は既存のマニュアルリンクが参照するため、画面上の順序とは独立させる。
     enum TabIndex
     {
         BasicDataTab = 0,
         ScheduleTab = 1,
         ScheduleOutputTab = 2,
         GuidanceReportTab = 3,
-        SalaryTab = 4,
+        TeacherTab = 4,
         ManualTab = 5,
-        StudentScheduleTab = 6
+        StudentScheduleTab = 6,
+        StudentTab = 7,
+        TabCount
     };
 
     explicit SettingsDialog(const QJsonObject &settings, const QStringList &days, const QStringList &periods, bool scheduleStructureEditable, QWidget *parent = nullptr); // 現在の設定を読み込んで設定画面を構築する
@@ -39,6 +42,11 @@ public:
     QStringList days() const; // 保存操作で確定した曜日一覧を返す
     QStringList periods() const; // 保存操作で確定した時限一覧を返す
     void setCurrentTab(int tabIndex); // 最初に表示する設定タブを選ぶ
+    void setSchoolList(const QStringList &schools); // 保存済みの学校候補を表示する
+
+signals:
+    void addSchoolRequested();
+    void deleteSchoolRequested(const QString &school);
 
 private:
     struct ColorField

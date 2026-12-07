@@ -1181,6 +1181,19 @@ void MainWindow::showSettingsDialog(int initialTab)
         this);
     dialog.setCurrentTab(initialTab);
 
+    loadSchoolList();
+    updateSchoolComboBox();
+    dialog.setSchoolList(schools);
+    // 学校候補は独立したファイルへ保存されるため、その場で学校一覧に反映する。
+    connect(&dialog, &SettingsDialog::addSchoolRequested, this, [this, &dialog]()
+    {
+        if (addSchool(&dialog)) dialog.setSchoolList(schools);
+    });
+    connect(&dialog, &SettingsDialog::deleteSchoolRequested, this, [this, &dialog](const QString &school)
+    {
+        if (deleteSchool(school, &dialog)) dialog.setSchoolList(schools);
+    });
+
     if (dialog.exec() != QDialog::Accepted)
     {
         return;
@@ -1333,26 +1346,6 @@ void MainWindow::showSettingsDialog(int initialTab)
     statusBar()->showMessage(localSaved ? "設定を保存しました" : "共有設定を反映しました。端末設定は保存できませんでした", 3000);
 }
 
-// 旧メニューから統合設定画面の基本データタブを開く
-void MainWindow::editMasterListValues(const QString &key, const QString &label)
-{
-    Q_UNUSED(key);
-    Q_UNUSED(label);
-    showSettingsDialog(SettingsDialog::BasicDataTab);
-}
-
-// 旧設定メニューから統合設定画面を開く
-void MainWindow::showMasterDataDialog()
-{
-    showSettingsDialog(SettingsDialog::BasicDataTab);
-}
-
-// 旧色設定メニューから統合設定画面の時間割タブを開く
-void MainWindow::showScheduleColorDialog()
-{
-    showSettingsDialog(SettingsDialog::ScheduleTab);
-}
-
 // 共通ボタンの表示を切り替え、各タブへモードを反映する。
 void MainWindow::updateEditModeUi()
 {
@@ -1425,56 +1418,9 @@ void MainWindow::setupActions()
     connect(ui->actionUndo, &QAction::triggered, this, &MainWindow::undoCellEdit);
     connect(ui->actionRedo, &QAction::triggered, this, &MainWindow::redoCellEdit);
 
-    connect(
-        ui->actionEditMasterDays,
-        &QAction::triggered,
-        this,
-        [this]()
-        {
-            editMasterListValues("days", "曜日");
-        });
-    connect(
-        ui->actionEditMasterPeriods,
-        &QAction::triggered,
-        this,
-        [this]()
-        {
-            editMasterListValues("periods", "時限");
-        });
-    connect(
-        ui->actionEditMasterGrades,
-        &QAction::triggered,
-        this,
-        [this]()
-        {
-            editMasterListValues("grades", "学年");
-        });
-    connect(
-        ui->actionEditMasterGenders,
-        &QAction::triggered,
-        this,
-        [this]()
-        {
-            editMasterListValues("genders", "性別");
-        });
-    connect(
-        ui->actionEditMasterSubjects,
-        &QAction::triggered,
-        this,
-        [this]()
-        {
-            editMasterListValues("subjects", "教科");
-        });
-    connect(
-        ui->actionEditMasterData,
-        &QAction::triggered,
-        this,
-        &MainWindow::showMasterDataDialog);
-    connect(
-        ui->actionEditScheduleColors,
-        &QAction::triggered,
-        this,
-        &MainWindow::showScheduleColorDialog);
+    connect(ui->actionSettings, &QAction::triggered, this, [this]() { showSettingsDialog(); });
+    connect(ui->actionEditScheduleColors, &QAction::triggered, this,
+        [this]() { showSettingsDialog(SettingsDialog::ScheduleTab); });
     connect(
         ui->actionSetGuidanceReportDirectory,
         &QAction::triggered,

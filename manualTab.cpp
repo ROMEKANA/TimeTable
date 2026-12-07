@@ -66,7 +66,7 @@ void MainWindow::setupManualTab()
         {
             if (QWidget *tab = legacyMainTab(index)) activateMainTab(tab, "manual-link");
         }
-        else if (url.host() == "settings" && index >= 0 && index <= SettingsDialog::StudentScheduleTab)
+        else if (url.host() == "settings" && index >= 0 && index < SettingsDialog::TabCount)
             showSettingsDialog(index);
     });
     reloadManual();

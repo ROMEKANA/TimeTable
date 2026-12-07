@@ -1,7 +1,6 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 
-#include <QAction>
 #include <QApplication>
 #include <QItemSelectionModel>
 #include <QComboBox>
@@ -424,6 +423,7 @@ void MainWindow::setupStudentTab()
 	ui->studenGenderComboBox->clear();
 	ui->studenGenderComboBox->addItem("");
 	ui->studenGenderComboBox->addItems(genders);
+	loadSchoolList();
 	updateSchoolComboBox();
 
 	ui->studentListView->setModel(
@@ -512,8 +512,6 @@ void MainWindow::setupStudentTab()
 		}
 	});
 
-	connect(ui->actionAddschool, &QAction::triggered, this, &MainWindow::addSchoolList);
-	connect(ui->actionDeleteSchool, &QAction::triggered, this, &MainWindow::deleteSchoolList);
 
 	loadStudent();
 	renderStudentList();
@@ -1130,12 +1128,10 @@ bool MainWindow::saveStudentSubjectLessonMemo(const QString &grade, const QStrin
 	return true;
 }
 
-// 学校一覧を再読込して選択肢を更新する
+// 学校候補を更新し、入力中の学校名を保持する。
 void MainWindow::updateSchoolComboBox()
 {
 	const QString currentSchool = ui->studentSchoolComboBox->currentText();
-
-	loadSchoolList();
 
 	ui->studentSchoolComboBox->clear();
 	ui->studentSchoolComboBox->addItem("");
@@ -1146,14 +1142,14 @@ void MainWindow::updateSchoolComboBox()
 }
 
 // 入力された学校名を学校一覧へ追加する
-void MainWindow::addSchoolList()
+bool MainWindow::addSchool(QWidget *parent)
 {
 	if (!ensureEditMode("学校の追加"))
-		return;
+		return false;
 
 	const QString currentSchool = ui->studentSchoolComboBox->currentText().trimmed();
 	const QString school = QInputDialog::getText(
-		this,
+		parent,
 		"学校の追加",
 		"追加する学校名",
 		QLineEdit::Normal,
@@ -1162,68 +1158,44 @@ void MainWindow::addSchoolList()
 
 	if (school.isEmpty())
 	{
-		return;
+		return false;
 	}
 
 	if (schools.contains(school))
 	{
-		statusBar()->showMessage("すでに登録されている学校です", 2000);
-		return;
+		QMessageBox::information(parent, "学校の追加", "すでに登録されている学校です");
+		return false;
 	}
 
 	const auto previousSchools = schools;
 	schools.append(school);
 	schools.sort();
 
-	if (!saveSchoolList()) { schools = previousSchools; return; }
+	if (!saveSchoolList())
+	{
+		schools = previousSchools;
+		return false;
+	}
 	updateSchoolComboBox();
 
-	ui->studentSchoolComboBox->setCurrentText(school);
-
 	statusBar()->showMessage("学校を追加しました", 2000);
+	return true;
 }
 
 // 選択された学校名を確認後に学校一覧から削除する
-void MainWindow::deleteSchoolList()
+bool MainWindow::deleteSchool(const QString &school, QWidget *parent)
 {
 	if (!ensureEditMode("学校の削除"))
-		return;
-
-	loadSchoolList();
-
-	if (schools.isEmpty())
-	{
-        QMessageBox::warning(this, "エラー", "削除できる学校がありません");
-		return;
-	}
-
-	const QString currentSchool = ui->studentSchoolComboBox->currentText().trimmed();
-	const int currentIndex = qMax(0, schools.indexOf(currentSchool));
-
-	bool ok = false;
-	const QString school = QInputDialog::getItem(
-		this,
-		"学校の削除",
-		"削除する学校",
-		schools,
-		currentIndex,
-		false,
-		&ok)
-							   .trimmed();
-
-	if (!ok || school.isEmpty())
-	{
-		return;
-	}
+		return false;
 
 	if (!schools.contains(school))
 	{
-		statusBar()->showMessage("学校一覧に登録されていません", 2000);
-		return;
+		QMessageBox::information(parent, "学校の削除", "学校一覧に登録されていません");
+		return false;
 	}
 
 	const auto answer = QMessageBox::question(
-		this,
+		parent,
 		"学校を削除",
 		QString("%1 を学校一覧から削除します。\n生徒に保存済みの学校名は変更されません。").arg(school),
 		QMessageBox::Yes | QMessageBox::No,
@@ -1231,16 +1203,21 @@ void MainWindow::deleteSchoolList()
 
 	if (answer != QMessageBox::Yes)
 	{
-		return;
+		return false;
 	}
 
 	const auto previousSchools = schools;
 	schools.removeAll(school);
 
-	if (!saveSchoolList()) { schools = previousSchools; return; }
+	if (!saveSchoolList())
+	{
+		schools = previousSchools;
+		return false;
+	}
 	updateSchoolComboBox();
 
 	statusBar()->showMessage("学校を削除しました", 2000);
+	return true;
 }
 
 // 学校一覧をファイルへ保存する

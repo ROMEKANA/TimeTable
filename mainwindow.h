@@ -271,14 +271,11 @@ private:
     void openTeacherDataFileLocation(); // teachers.jsonを選択した状態でdataフォルダを開く
     void loadMasterData(bool initializeLocalSettings = false); // マスターデータと各種設定を読み込む
     void showSettingsDialog(int initialTab = 0); // 統合設定ダイアログを表示する
-    void showMasterDataDialog(); // マスターデータ編集ダイアログを表示する
-    void showScheduleColorDialog(); // 時間割の表示色設定ダイアログを表示する
     QJsonObject loadMasterJson(); // master.jsonを読み込んでJSONオブジェクトで返す
     QStringList masterListDefaultValues(const QString &key) const; // マスター項目の初期値一覧を返す
     void normalizeMasterJson(QJsonObject *root) const; // master.jsonの不足値や不正値を補正する
     bool saveMasterJson(const QJsonObject &root); // マスターデータをmaster.jsonへ保存する
     void refreshAfterMasterDataChanged(bool scheduleStructureChanged, bool masterListsChanged); // 設定変更後に必要な画面と時間割構造だけを更新する
-    void editMasterListValues(const QString &key, const QString &label); // 曜日・時限またはマスター一覧項目を編集する
     void setupActions(); // メニューと全タブ共通のボタンを接続する
     void updateEditModeUi(); // 共通ボタンと各タブにモードを反映する
     void loadApplicationState(); // 前回終了時の週やウィンドウ状態を復元する
@@ -499,8 +496,8 @@ private:
     void copySelectedStudentScheduleToClipboard(); // 生徒一覧で選択中の生徒予定表をコピーする
 
     void updateSchoolComboBox(); // 学校名コンボボックスを最新の一覧で更新する
-    void addSchoolList(); // 学校一覧へ学校名を追加する
-    void deleteSchoolList(); // 学校一覧から学校名を削除する
+    bool addSchool(QWidget *parent); // 入力した学校を選択候補に追加する
+    bool deleteSchool(const QString &school, QWidget *parent); // 選択した学校を候補から削除する
     bool saveSchoolList(); // 学校一覧をファイルへ保存する
     void loadSchoolList(); // 学校一覧をファイルから読み込む
 

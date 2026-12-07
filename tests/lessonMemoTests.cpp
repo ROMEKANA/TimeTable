@@ -11,16 +11,20 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QLabel>
 #include <QListView>
+#include <QListWidget>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QProcess>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -28,6 +32,7 @@
 #include <QTextBrowser>
 #include <QTextEdit>
 #include <QTimer>
+#include <QUrl>
 #include <QWheelEvent>
 
 #include <cstdio>
@@ -43,7 +48,7 @@ void check(bool passed, const char *message)
 }
 
 template<typename T>
-T &widget(MainWindow &window, const char *name)
+T &widget(QWidget &window, const char *name)
 {
     auto *child = window.findChild<T *>(QString::fromLatin1(name));
     check(child != nullptr, name);
@@ -335,7 +340,128 @@ void editPdfDirectories(MainWindow &window, const QString &expectedOutput, const
         check(button != nullptr, "settings button");
         button->click();
     });
-    widget<QAction>(window, "actionEditMasterData").trigger();
+    widget<QAction>(window, "actionSettings").trigger();
+}
+
+// 人工データで設定の入口、学校候補の即時保存、既存の給与設定を確かめる。
+void exerciseSettings(const QString &base, const QString &weekPath)
+{
+    const QString data = base + "/data/";
+    const QByteArray students = R"({"version":2,"gradeStudents":[{"grade":"中1","students":[
+        {"name":"A","grade":7,"gender":0,"school":"削除対象校"}]}]})";
+    const QByteArray schoolList = R"({"version":1,"schools":["削除対象校","既存校"]})";
+    const QByteArray master = R"({"scheduleEditConfirmOnUnlock":0,
+        "salaryOneOnTwoRate":2111,"salaryOneOnOneRate":1222,"salaryHighSchoolAllowance":333,"salaryTransportPay":444})";
+    put(data + "students.json", students);
+    put(data + "school.json", schoolList);
+    put(data + "master.json", master);
+
+    {
+        MainWindow window(weekPath, nullptr, base + "/local");
+        const QByteArray loadedMaster = read(data + "master.json");
+        // 起動時の正規化を済ませた後の状態を、学校操作の前後で比較する。
+        window.show();
+        QApplication::processEvents();
+        auto &bar = *window.menuBar();
+        auto &action = widget<QAction>(window, "actionSettings");
+        check(bar.actions().indexOf(&action) == 1 && action.menu() == nullptr, "settings occupies the former menu position");
+        auto &studentList = widget<QListView>(window, "studentListView");
+        studentList.setCurrentIndex(studentList.model()->index(0, 0));
+        emit studentList.clicked(studentList.currentIndex());
+        auto &combo = widget<QComboBox>(window, "studentSchoolComboBox");
+        check(combo.currentText() == "削除対象校", "registered student starts with the school");
+
+        QTimer::singleShot(0, [&]()
+        {
+            auto *dialog = QApplication::activeModalWidget();
+            check(dialog && dialog->objectName() == "SettingsDialog", "menu click opens settings directly");
+            auto &tabs = widget<QTabWidget>(*dialog, "settingsTabWidget");
+            const QStringList labels{"基本データ", "時間割", "生徒予定出力", "生徒", "講師", "出力", "指導報告書", "マニュアル"};
+            check(tabs.count() == labels.size() && tabs.currentIndex() == 0, "settings tab count and initial tab");
+            for (int index = 0; index < labels.size(); ++index)
+                check(tabs.tabText(index) == labels[index], "settings tabs match the main window order");
+            tabs.setCurrentWidget(&widget<QWidget>(*dialog, "studentSettingsTab"));
+            auto &list = widget<QListWidget>(*dialog, "schoolListWidget");
+            auto &add = widget<QPushButton>(*dialog, "addSchoolButton");
+            auto &remove = widget<QPushButton>(*dialog, "deleteSchoolButton");
+            check(list.count() == 2 && list.item(0)->text() == "削除対象校" && !remove.isEnabled(), "initial school candidates and selection");
+
+            const auto enterSchool = [&add](const QString &school, bool duplicate = false)
+            {
+                QTimer::singleShot(0, [school, duplicate]()
+                {
+                    auto *input = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+                    check(input != nullptr, "school name input opens");
+                    input->setTextValue(school);
+                    if (duplicate) answerDialog(QMessageBox::Ok);
+                    input->accept();
+                });
+                add.click();
+            };
+            QTimer::singleShot(0, []()
+            {
+                auto *locked = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                check(locked && locked->windowTitle() == "閲覧モード", "school edit preserves the viewing-mode guard");
+                locked->reject();
+            });
+            add.click();
+            check(read(data + "school.json") == schoolList, "viewing mode cannot change the school file");
+            QTimer::singleShot(0, []()
+            {
+                auto *locked = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                check(locked && locked->windowTitle() == "閲覧モード", "viewing mode offers edit mode");
+                locked->accept();
+            });
+            add.click();
+            enterSchool("   ");
+            check(read(data + "school.json") == schoolList, "blank school leaves the file intact");
+            enterSchool(" 追加校 ");
+            check(list.findItems("追加校", Qt::MatchExactly).size() == 1 && combo.findText("追加校") >= 0, "addition immediately updates both lists");
+            const auto afterAdd = read(data + "school.json");
+            enterSchool("追加校", true);
+            check(read(data + "school.json") == afterAdd && list.count() == 3, "duplicate school leaves the list and file intact");
+
+            list.setCurrentItem(list.findItems("削除対象校", Qt::MatchExactly).first());
+            answerDialog(QMessageBox::No);
+            remove.click();
+            check(list.count() == 3, "canceling deletion retains the school");
+            answerDialog(QMessageBox::Yes);
+            remove.click();
+            check(list.count() == 2 && list.findItems("削除対象校", Qt::MatchExactly).isEmpty(), "deletion immediately updates the settings list");
+            check(combo.findText("削除対象校") == -1 && combo.currentText() == "削除対象校", "removed choice disappears while the student's school is preserved");
+            widget<QDialogButtonBox>(*dialog, "buttonBox").button(QDialogButtonBox::Cancel)->click();
+        });
+        const QPoint point = bar.actionGeometry(&action).center();
+        QMouseEvent press(QEvent::MouseButtonPress, point, bar.mapToGlobal(point),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, point, bar.mapToGlobal(point),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&bar, &press);
+        QApplication::sendEvent(&bar, &release);
+        check(read(data + "students.json") == students, "school changes do not write student data");
+        check(read(data + "master.json") == loadedMaster, "school changes do not write other settings");
+
+        QTimer::singleShot(0, []()
+        {
+            auto *dialog = QApplication::activeModalWidget();
+            check(dialog != nullptr, "legacy manual settings link opens");
+            auto &tabs = widget<QTabWidget>(*dialog, "settingsTabWidget");
+            check(tabs.currentWidget()->objectName() == "teacherSettingsTab", "legacy salary link opens teacher settings");
+            auto &rate = widget<QSpinBox>(*dialog, "salaryOneOnTwoRateSpinBox");
+            check(rate.value() == 2111, "teacher tab displays previously saved salary");
+            rate.setValue(2222);
+            widget<QDialogButtonBox>(*dialog, "buttonBox").button(QDialogButtonBox::Save)->click();
+        });
+        emit widget<QTextBrowser>(window, "manualBrowser").anchorClicked(QUrl("timetable://settings/4"));
+    }
+
+    MainWindow reopened(weekPath, nullptr, base + "/local");
+    auto &combo = widget<QComboBox>(reopened, "studentSchoolComboBox");
+    check(combo.findText("追加校") >= 0 && combo.findText("削除対象校") == -1, "school changes survive reopening from disk");
+    const auto saved = QJsonDocument::fromJson(read(data + "master.json")).object();
+    check(saved.value("salaryOneOnTwoRate").toInt() == 2222 && saved.value("salaryOneOnOneRate").toInt() == 1222 &&
+          saved.value("salaryHighSchoolAllowance").toInt() == 333 && saved.value("salaryTransportPay").toInt() == 444,
+          "salary saves using the existing settings keys");
 }
 
 void exerciseLocalData(const QString &base)
@@ -501,6 +627,11 @@ int runIsolated(const QStringList &arguments)
     if (arguments.contains("--tab-navigation"))
     {
         exerciseTabNavigation(base, weekPath);
+        return 0;
+    }
+    if (arguments.contains("--settings"))
+    {
+        exerciseSettings(base, weekPath);
         return 0;
     }
     if (arguments.contains("--local-data"))

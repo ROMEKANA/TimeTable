@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -86,6 +87,17 @@ SettingsDialog::SettingsDialog(
     connect(ui->scheduleEditPasswordButton, &QPushButton::clicked,
         this, &SettingsDialog::changeEditPassword);
 
+    connect(ui->addSchoolButton, &QPushButton::clicked, this, &SettingsDialog::addSchoolRequested);
+    connect(ui->schoolListWidget, &QListWidget::itemSelectionChanged, this, [this]()
+    {
+        ui->deleteSchoolButton->setEnabled(!ui->schoolListWidget->selectedItems().isEmpty());
+    });
+    connect(ui->deleteSchoolButton, &QPushButton::clicked, this, [this]()
+    {
+        const auto selected = ui->schoolListWidget->selectedItems();
+        if (!selected.isEmpty()) emit deleteSchoolRequested(selected.first()->text());
+    });
+
     connect(
         ui->buttonBox,
         &QDialogButtonBox::accepted,
@@ -155,8 +167,24 @@ QStringList SettingsDialog::periods() const
 // 最初に表示する設定タブを選ぶ
 void SettingsDialog::setCurrentTab(int tabIndex)
 {
-    ui->settingsTabWidget->setCurrentIndex(
-        qBound(0, tabIndex, ui->settingsTabWidget->count() - 1));
+    QWidget *const tabs[TabCount] = {
+        ui->basicDataTab,
+        ui->scheduleSettingsTab,
+        ui->scheduleOutputTab,
+        ui->guidanceReportTab,
+        ui->teacherSettingsTab,
+        ui->manualSettingsTab,
+        ui->studentScheduleSettingsTab,
+        ui->studentSettingsTab
+    };
+    ui->settingsTabWidget->setCurrentWidget(tabs[qBound(0, tabIndex, TabCount - 1)]);
+}
+
+// 学校ファイルの保存に成功した状態を一覧に表示する。
+void SettingsDialog::setSchoolList(const QStringList &schools)
+{
+    ui->schoolListWidget->clear();
+    ui->schoolListWidget->addItems(schools);
 }
 
 // 色選択ボタンと設定キーの対応を返す

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.3.45 LANGUAGES CXX)
+project(TimeTable VERSION 0.3.46 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -145,8 +145,9 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     endif()
     add_test(NAME lesson-memo COMMAND LessonMemoTests)
     add_test(NAME tab-navigation COMMAND LessonMemoTests --tab-navigation --diagnose-tabs)
+    add_test(NAME settings COMMAND LessonMemoTests --settings)
     add_test(NAME local-data COMMAND LessonMemoTests --local-data)
-    set_tests_properties(lesson-memo tab-navigation local-data PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+    set_tests_properties(lesson-memo tab-navigation settings local-data PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
         add_test(NAME updater-safety COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updaterSafetyTests.ps1")
