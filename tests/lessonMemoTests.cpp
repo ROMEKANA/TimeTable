@@ -1,24 +1,34 @@
 #include "mainwindow.h"
 
+#include <QAction>
 #include <QAbstractButton>
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
 #include <QDir>
+#include <QDirIterator>
+#include <QDialogButtonBox>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QLabel>
 #include <QListView>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QProcess>
 #include <QPushButton>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTextBrowser>
 #include <QTextEdit>
 #include <QTimer>
+#include <QWheelEvent>
 
 #include <cstdio>
 #include <cstdlib>
@@ -28,7 +38,7 @@ namespace
 void check(bool passed, const char *message)
 {
     if (passed) return;
-    std::fprintf(stderr, "lesson memo: %s\n", message);
+    std::fprintf(stderr, "TimeTable window test: %s\n", message);
     std::exit(1);
 }
 
@@ -91,7 +101,7 @@ QJsonArray studentSubjects(const QString &path)
 
 void exerciseMemoEditor(const QString &studentsPath, const QString &weekPath, const QString &nextWeekPath)
 {
-    MainWindow window(weekPath);
+    MainWindow window(weekPath, nullptr, QCoreApplication::applicationDirPath() + "/local");
     auto &table = widget<QTableWidget>(window, "scheduleTable");
     auto &memo = widget<QTextEdit>(window, "student1MemoTextEdit");
     auto &grade = widget<QComboBox>(window, "student1GradeComboBox");
@@ -223,7 +233,251 @@ void exerciseMemoEditor(const QString &studentsPath, const QString &weekPath, co
     check(read(studentsPath) == beforeCopy, "week copy leaves shared memos unchanged");
 }
 
-int runIsolated()
+// 実画面を開かず、タブのクリックとホイールをQtの通常の入力経路へ送る。
+void exerciseTabNavigation(const QString &base, const QString &weekPath)
+{
+    const QString legacyState = base + "/data/appState.json";
+    const QString localRoot = base + "/local";
+    put(legacyState, R"({"mainTabName":"exportTab","scheduleMonday":"2026-09-07"})");
+    MainWindow window({}, nullptr, localRoot);
+    window.resize(1500, 850);
+    window.show();
+    QApplication::processEvents();
+    auto &tabs = widget<QTabWidget>(window, "mainTabWidget");
+    auto &bar = *tabs.tabBar();
+    auto &table = widget<QTableWidget>(window, "scheduleTable");
+    check(tabs.currentWidget()->objectName() == "exportTab", "startup restores named tab");
+    const auto clickTab = [&bar](int index)
+    {
+        const QPoint point = bar.tabRect(index).center();
+        QMouseEvent press(QEvent::MouseButtonPress, point, bar.mapToGlobal(point),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, point, bar.mapToGlobal(point),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&bar, &press);
+        QApplication::sendEvent(&bar, &release);
+        QApplication::processEvents();
+    };
+
+    for (int mode = 0; mode < 2; ++mode)
+    {
+        if (mode == 1) widget<QPushButton>(window, "scheduleEditModeButton").click();
+        table.setCurrentCell(0, 0);
+        for (int index = 0; index < tabs.count(); ++index)
+        {
+            clickTab(index);
+            check(tabs.currentIndex() == index, "click keeps selected tab in each mode");
+        }
+        table.selectionModel()->clear();
+        clickTab(1);
+        check(tabs.currentIndex() == 1, "deferred cell deselection does not switch tabs");
+    }
+
+    put(legacyState, R"({"mainTabName":"scheduleTab"})");
+    put(weekPath, oldSchedule("2026-09-07") + "\n");
+    QApplication::processEvents();
+    check(tabs.currentIndex() == 1, "external state and schedule replacement do not switch tabs");
+    const QPoint point = bar.tabRect(1).center();
+    QWheelEvent wheel(point, bar.mapToGlobal(point), {}, {0, 120}, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(&bar, &wheel);
+    check(tabs.currentIndex() == 1, "wheel over main tab bar does not navigate");
+
+    clickTab(0);
+    table.setCurrentCell(0, 0);
+    auto &memo = widget<QTextEdit>(window, "student1MemoTextEdit");
+    memo.setPlainText("保存に失敗する入力");
+    const QString studentsPath = base + "/data/students.json";
+    const QByteArray students = read(studentsPath);
+    put(studentsPath, students + "\n");
+    answerDialog(QMessageBox::Ok);
+    clickTab(1);
+    check(tabs.currentIndex() == 1 && memo.toPlainText() == "保存に失敗する入力",
+          "failed updateCell preserves tab choice and pending memo");
+    check(read(studentsPath) == students + "\n", "failed updateCell preserves external change");
+
+    clickTab(tabs.count() - 1);
+    widget<QTextBrowser>(window, "manualBrowser").anchorClicked(QUrl("timetable://tab/0"));
+    check(tabs.currentIndex() == 0, "explicit manual link still navigates");
+    put(studentsPath, students);
+    widget<QPushButton>(window, "applyCellButton").click();
+    QKeyEvent nextTab(QEvent::KeyPress, Qt::Key_Tab, Qt::ControlModifier);
+    QApplication::sendEvent(&tabs, &nextTab);
+    check(tabs.currentIndex() == 1, "explicit keyboard tab navigation still works");
+    put(legacyState, R"({"mainTabName":"exportTab"})");
+    MainWindow opened(weekPath, nullptr, localRoot);
+    check(widget<QTabWidget>(opened, "mainTabWidget").currentIndex() == 0,
+          "explicit schedule file opens on schedule tab");
+    const QByteArray log = read(LocalData(base, localRoot).filePath("logs/tabs.log"));
+    check(log.contains("tab-bar wheel ignored") && log.contains("navigation manual-link") &&
+          log.contains("student-schedule updateCell failed") &&
+          log.contains("navigation startup-schedule-file"), "opt-in log records input, navigation and errors");
+    check(!log.contains(studentsPath.toUtf8()) && !log.contains(memo.toPlainText().toUtf8()),
+          "diagnostic log excludes filenames and memo text");
+}
+
+// 設定ダイアログを通常のメニューから開き、表示と保存先の振り分けを確かめる。
+void editPdfDirectories(MainWindow &window, const QString &expectedOutput, const QString &expectedInput,
+                        const QString &newOutput = {}, bool clearInput = false)
+{
+    QTimer::singleShot(0, [=]()
+    {
+        QWidget *dialog = QApplication::activeModalWidget();
+        check(dialog != nullptr, "settings dialog opens");
+        auto *output = dialog->findChild<QLineEdit *>("schedulePdfOutputDirLineEdit");
+        auto *input = dialog->findChild<QLineEdit *>("guidanceReportPdfDirLineEdit");
+        auto *buttons = dialog->findChild<QDialogButtonBox *>("buttonBox");
+        check(output && input && buttons, "PDF settings controls");
+        check(output->text() == expectedOutput && input->text() == expectedInput, "effective PDF settings");
+        if (!newOutput.isNull()) output->setText(newOutput);
+        if (clearInput) input->clear();
+        auto *button = buttons->button(newOutput.isNull() && !clearInput ? QDialogButtonBox::Cancel : QDialogButtonBox::Save);
+        check(button != nullptr, "settings button");
+        button->click();
+    });
+    widget<QAction>(window, "actionEditMasterData").trigger();
+}
+
+void exerciseLocalData(const QString &base)
+{
+    const QString legacyState = base + "/data/appState.json";
+    const QString master = base + "/data/master.json";
+    const QString firstRoot = base + "/local-a";
+    const QString secondRoot = base + "/local-b";
+    const LocalData first(base, firstRoot);
+    const LocalData second(base, secondRoot);
+    const QString localState = first.filePath("appState.json");
+    const QString localSettings = first.filePath("localSettings.json");
+    const QString scanDir = base + "/scan";
+    const QString localExport = base + "/device-pdf";
+    check(QDir().mkpath(scanDir) && QDir().mkpath(localExport), "create artificial PDF folders");
+    check(first.directory() == LocalData(base + "/./", firstRoot).directory(), "normalized installation path");
+#ifdef Q_OS_WIN
+    check(first.directory() == LocalData(QDir::toNativeSeparators(base.toUpper()), firstRoot).directory(),
+          "case and separator variants share Windows state");
+#endif
+    check(first.directory() != LocalData(scanDir, firstRoot).directory(), "separate install in same profile");
+
+    const QByteArray legacy = R"({"mainTabIndex":3,"scheduleMonday":"2026-09-07","scheduleEditLocked":false,"windowGeometry":"invalid!"})";
+    put(legacyState, legacy);
+    put(master, QJsonDocument(QJsonObject{{"scheduleEditLockedOnStartup", 1}, {"scheduleEditPassword", -11235},
+        {"schedulePdfOutputDir", "shared-pdf"}, {"guidanceReportPdfDir", scanDir},
+        {"guidanceReportPdfOutputDir", base + "/unavailable"}, {"futureKey", "retained"}}).toJson());
+
+    QSize savedSize;
+    {
+        MainWindow window({}, nullptr, firstRoot);
+        auto &tabs = widget<QTabWidget>(window, "mainTabWidget");
+        check(tabs.currentWidget()->objectName() == "exportTab", "old numbered tab migrates");
+        check(widget<QPushButton>(window, "scheduleEditModeButton").text().contains("閲覧モード"),
+              "shared startup policy overrides saved edit mode");
+        const auto migrated = QJsonDocument::fromJson(read(localState)).object();
+        check(migrated.value("scheduleMonday") == "2026-09-07" && !migrated.contains("windowGeometry"),
+              "valid week migrates and invalid geometry is ignored");
+        const auto settings = QJsonDocument::fromJson(read(localSettings)).object();
+        check(settings.size() == 1 && settings.value("guidanceReportPdfDir") == scanDir,
+              "available absolute PDF path migrates without relative or unavailable paths");
+        const QByteArray masterBeforeEdit = read(master);
+        editPdfDirectories(window, "shared-pdf", scanDir, localExport);
+        check(read(master) == masterBeforeEdit && !masterBeforeEdit.contains(localExport.toUtf8()),
+              "local absolute path is excluded from master");
+        check(QJsonDocument::fromJson(read(localSettings)).object().value("schedulePdfOutputDir") == localExport,
+              "local absolute path saved immediately");
+        tabs.setCurrentIndex(1);
+        window.resize(780, 640);
+        savedSize = window.size();
+        answerDialog(QMessageBox::No);
+        check(window.close(), "close saves local state");
+        check(read(legacyState) == legacy, "old state unchanged after migrate and close");
+        check(read(master) == masterBeforeEdit, "closing does not write master");
+        QDirIterator backups(base + "/backups", {"appState.json", "localSettings.json"}, QDir::Files, QDirIterator::Subdirectories);
+        check(!backups.hasNext(), "state and local settings excluded from shared backups");
+        check(!QFileInfo::exists(first.filePath("logs/tabs.log")), "diagnostics are opt-in");
+    }
+
+    QJsonObject updatedMaster = QJsonDocument::fromJson(read(master)).object();
+    const QByteArray updatedState = R"({"mainTabName":"teacherTab","scheduleEditLocked":false})";
+    updatedMaster["guidanceReportPdfDir"] = localExport;
+    updatedMaster["scheduleEditLockedOnStartup"] = 0;
+    put(legacyState, updatedState);
+    put(master, QJsonDocument(updatedMaster).toJson());
+    {
+        MainWindow window({}, nullptr, firstRoot);
+        check(widget<QTabWidget>(window, "mainTabWidget").currentIndex() == 1, "local tab survives legacy replacement");
+        check(widget<QLabel>(window, "studentScheduleWeekLabel").text().contains("2026年9月7日"), "saved week restores");
+        check(window.size() == savedSize, "saved window size restores");
+        editPdfDirectories(window, localExport, scanDir, "shared-new", true);
+        editPdfDirectories(window, "shared-new", "C:/SCAN");
+        const auto shared = QJsonDocument::fromJson(read(master)).object();
+        check(shared.value("schedulePdfOutputDir") == "shared-new" && shared.value("futureKey") == "retained" &&
+              shared.value("guidanceReportPdfDir") == localExport && shared.value("scheduleEditPassword") == -11235,
+              "relative update preserves legacy absolute path, password and unknown master fields");
+        check(QJsonDocument::fromJson(read(localSettings)).object().isEmpty(), "relative selection and clear discard overrides");
+    }
+    {
+        MainWindow window({}, nullptr, secondRoot);
+        check(widget<QTabWidget>(window, "mainTabWidget").currentWidget()->objectName() == "teacherTab",
+              "second terminal independently migrates legacy state");
+        check(widget<QPushButton>(window, "scheduleEditModeButton").text().contains("編集モード"),
+              "shared policy may allow previous edit mode to restore");
+        editPdfDirectories(window, "shared-new", localExport);
+        check(read(legacyState) == updatedState, "independent migration never writes legacy state");
+        check(QFileInfo::exists(second.filePath("localSettings.json")), "independent local settings marker");
+
+        // 人工の週ファイルを実際の選択ダイアログで開き、選択先の保存を確認する。
+        widget<QPushButton>(window, "saveScheduleButton").click();
+        const QString externalWeek = scanDir + "/2026-09-07.schedule";
+        put(externalWeek, oldSchedule("2026-09-07"));
+        QTimer::singleShot(0, [&]()
+        {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            check(dialog && dialog->directory().absolutePath() == base + "/schedules", "schedule dialog initial folder");
+            dialog->setDirectory(scanDir);
+            dialog->selectFile(externalWeek);
+            static_cast<QDialog *>(dialog)->accept();
+        });
+        widget<QAction>(window, "actionScheduleLoad").trigger();
+        check(QJsonDocument::fromJson(read(second.filePath("localSettings.json"))).object()
+                  .value("lastScheduleOpenDirectory") == scanDir,
+              "schedule file dialog remembers selected directory locally");
+    }
+    {
+        MainWindow window({}, nullptr, secondRoot);
+        QTimer::singleShot(0, [&]()
+        {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            check(dialog && dialog->directory().absolutePath() == scanDir, "schedule dialog restores directory after restart");
+            dialog->reject();
+        });
+        widget<QAction>(window, "actionScheduleLoad").trigger();
+    }
+
+    put(localState, "broken");
+    put(localSettings, "broken");
+    {
+        MainWindow window({}, nullptr, firstRoot);
+        check(widget<QTabWidget>(window, "mainTabWidget").currentIndex() == 0, "corrupt local state uses defaults without reimport");
+        editPdfDirectories(window, "shared-new", "C:/SCAN");
+    }
+    put(legacyState, "broken");
+    const QString thirdRoot = base + "/local-c";
+    {
+        MainWindow window({}, nullptr, thirdRoot);
+        check(widget<QTabWidget>(window, "mainTabWidget").currentIndex() == 0, "corrupt legacy state uses defaults");
+        check(QJsonDocument::fromJson(read(LocalData(base, thirdRoot).filePath("appState.json"))).object().isEmpty(),
+              "corrupt legacy state marks initialization without importing invalid values");
+    }
+
+    const QString blockedRoot = base + "/blocked-file";
+    put(blockedRoot, "a file blocks mkdir");
+    MainWindow blocked({}, nullptr, blockedRoot);
+    const QByteArray masterBeforeClose = read(master);
+    answerDialog(QMessageBox::Ok);
+    check(blocked.close(), "local write failure still permits close");
+    check(read(legacyState) == "broken" && read(master) == masterBeforeClose, "failed local save never falls back to shared storage");
+}
+
+int runIsolated(const QStringList &arguments)
 {
     const QString base = QCoreApplication::applicationDirPath();
     const QStringList entries = QDir(base).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
@@ -244,8 +498,26 @@ int runIsolated()
     put(weekPath, oldSchedule("2026-09-07"));
     put(nextWeekPath, oldSchedule("2026-09-14"));
 
+    if (arguments.contains("--tab-navigation"))
+    {
+        exerciseTabNavigation(base, weekPath);
+        return 0;
+    }
+    if (arguments.contains("--local-data"))
+    {
+        QTimer unexpectedDialog;
+        QObject::connect(&unexpectedDialog, &QTimer::timeout, []()
+        {
+            if (const auto *modal = QApplication::activeModalWidget())
+                check(false, qPrintable("unexpected dialog: " + modal->windowTitle()));
+        });
+        unexpectedDialog.start(2000);
+        exerciseLocalData(base);
+        return 0;
+    }
+
     exerciseMemoEditor(studentsPath, weekPath, nextWeekPath);
-    MainWindow reopened(weekPath);
+    MainWindow reopened(weekPath, nullptr, base + "/local");
     auto &memo = widget<QTextEdit>(reopened, "student1MemoTextEdit");
     check(memo.isEnabled() && memo.toPlainText().isEmpty(), "cleared memo stays empty after restart and v5 reload");
     check(read(nextWeekPath) == oldSchedule("2026-09-14"), "reading future schedule leaves old file unchanged");
@@ -255,7 +527,7 @@ int runIsolated()
         "schedule":[[{"teacherName":"T","lessons":[{"student1Name":"A","student1Grade":"中1","student1Subject":"国語","student1Memo":"旧1",
         "student2Name":"A","student2Grade":"中1","student2Subject":"数学","student2Memo":"旧2"}]}]]})";
     put(legacyPath, legacy);
-    MainWindow legacyWindow(legacyPath);
+    MainWindow legacyWindow(legacyPath, nullptr, base + "/local");
     auto &legacyMemo = widget<QTextEdit>(legacyWindow, "student1MemoTextEdit");
     check(legacyMemo.isEnabled() && legacyMemo.toPlainText().isEmpty(), "v1 first slot ignores its old memo");
     widget<QTableWidget>(legacyWindow, "scheduleTable").setCurrentCell(1, 0);
@@ -267,8 +539,12 @@ int runIsolated()
 
 int main(int argc, char **argv)
 {
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication application(argc, argv);
-    if (application.arguments().contains("--isolated")) return runIsolated();
+    QStringList arguments = application.arguments();
+    arguments.removeFirst();
+    if (arguments.contains("--isolated"))
+        return runIsolated(arguments);
 
     // アプリは実行ファイルの隣へ保存するため、テスト用の実行ファイルだけを一時フォルダーへ置く。
     QTemporaryDir directory;
@@ -276,5 +552,6 @@ int main(int argc, char **argv)
     const QString executable = application.applicationFilePath();
     const QString isolated = directory.filePath(QFileInfo(executable).fileName());
     check(QFile::copy(executable, isolated), "copy isolated test executable");
-    return QProcess::execute(isolated, {"--isolated"});
+    arguments.append("--isolated");
+    return QProcess::execute(isolated, arguments);
 }

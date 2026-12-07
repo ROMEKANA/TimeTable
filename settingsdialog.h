@@ -50,6 +50,7 @@ private:
 
     Ui::SettingsDialog *ui;
     QJsonObject sourceSettings;
+    QJsonObject initialFormSettings;
     QJsonObject resultSettings;
     QStringList sourceDays;
     QStringList sourcePeriods;

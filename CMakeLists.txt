@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.3.44 LANGUAGES CXX)
+project(TimeTable VERSION 0.3.45 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,6 +28,9 @@ set(TIMETABLE_WINDOW_SOURCES
     scheduleStorage.cpp
     dataIntegrity.cpp
     dataIntegrity.h
+    localdata.cpp
+    localdata.h
+    windowLocalData.cpp
     studentTab.cpp
     studentScheduleTab.cpp
     studentSchedule.cpp
@@ -42,6 +45,7 @@ set(TIMETABLE_WINDOW_SOURCES
 )
 
 qt_add_executable(TimeTable WIN32 MACOSX_BUNDLE main.cpp ${TIMETABLE_WINDOW_SOURCES})
+target_compile_definitions(TimeTable PRIVATE TIMETABLE_VERSION="${PROJECT_VERSION}")
 
 qt_add_translations(
     TARGETS TimeTable
@@ -140,7 +144,9 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
         target_link_libraries(LessonMemoTests PRIVATE shell32)
     endif()
     add_test(NAME lesson-memo COMMAND LessonMemoTests)
-    set_tests_properties(lesson-memo PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+    add_test(NAME tab-navigation COMMAND LessonMemoTests --tab-navigation --diagnose-tabs)
+    add_test(NAME local-data COMMAND LessonMemoTests --local-data)
+    set_tests_properties(lesson-memo tab-navigation local-data PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
         add_test(NAME updater-safety COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updaterSafetyTests.ps1")

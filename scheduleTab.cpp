@@ -386,6 +386,7 @@ void MainWindow::scheduleTabConnects()
         if (scheduleReclickedCell.isValid() &&
             scheduleReclickedCell == ui->scheduleTable->currentIndex())
         {
+            logTabEvent("schedule-cell deselect timer");
             loadCell(-1, -1);
         }
     });
@@ -1630,7 +1631,7 @@ void MainWindow::loadScheduleButton()
     const QString fileName = QFileDialog::getOpenFileName(
         this,
         "時間割を読み込み",
-        schedulesDirPath(),
+        lastDialogDirectory("lastScheduleOpenDirectory", schedulesDirPath()),
         "時間割 (*.schedule)");
 
     if (fileName.isEmpty())
@@ -1642,6 +1643,7 @@ void MainWindow::loadScheduleButton()
     {
         return;
     }
+    rememberDialogDirectory("lastScheduleOpenDirectory", fileName);
 
     statusBar()->showMessage(
         lastScheduleLoadCreated
@@ -1769,7 +1771,7 @@ void MainWindow::copySelectedWeekToCurrentWeek()
     const QString fileName = QFileDialog::getOpenFileName(
         this,
         "コピー元の時間割を選択",
-        schedulesDirPath(),
+        lastDialogDirectory("lastScheduleCopyDirectory", schedulesDirPath()),
         "時間割 (*.schedule)");
 
     if (fileName.isEmpty())
@@ -1777,6 +1779,7 @@ void MainWindow::copySelectedWeekToCurrentWeek()
         return;
     }
 
+    rememberDialogDirectory("lastScheduleCopyDirectory", fileName);
     QByteArray sourceBytes;
     if (!readDataFile(fileName, &sourceBytes)) return;
 
@@ -1832,6 +1835,23 @@ void MainWindow::copySelectedWeekToCurrentWeek()
 // Enterキー操作と時間割の横スクロールを処理する
 bool MainWindow::eventFilter(QObject *object, QEvent *event)
 {
+    if (object == ui->mainTabWidget->tabBar())
+    {
+        // 見出しに残ったカーソルへのホイール入力で画面が切り替わるのを防ぐ。
+        if (event->type() == QEvent::Wheel)
+        {
+            logTabEvent("tab-bar wheel ignored");
+            event->accept();
+            return true;
+        }
+        if (tabDiagnosticsEnabled && event->type() == QEvent::MouseButtonPress)
+        {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            const int index = ui->mainTabWidget->tabBar()->tabAt(mouse->position().toPoint());
+            if (mouse->button() == Qt::LeftButton && index >= 0)
+                logTabEvent("tab-bar click " + ui->mainTabWidget->widget(index)->objectName());
+        }
+    }
     if (object == ui->scheduleTable->viewport() &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick))
     {
@@ -1854,6 +1874,15 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event)
     if (event->type() == QEvent::KeyPress)
     {
         auto *keyEvent = static_cast<QKeyEvent *>(event);
+        if (tabDiagnosticsEnabled)
+        {
+            const int key = keyEvent->key();
+            if (object == ui->mainTabWidget && (keyEvent->modifiers() & Qt::ControlModifier) &&
+                (key == Qt::Key_Tab || key == Qt::Key_Backtab))
+                logTabEvent("main-tabs keyboard control-tab");
+            if (object == ui->mainTabWidget->tabBar() && (key == Qt::Key_Left || key == Qt::Key_Right))
+                logTabEvent("tab-bar keyboard arrow");
+        }
         const bool isEnter =
             keyEvent->key() == Qt::Key_Return ||
             keyEvent->key() == Qt::Key_Enter;

@@ -121,6 +121,8 @@ namespace
 int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
+    QCoreApplication::setApplicationName("TimeTable");
+    QCoreApplication::setApplicationVersion(TIMETABLE_VERSION);
     QLockFile instanceLock(QCoreApplication::applicationDirPath() + "/.timetable.lock");
     if (QFileInfo::exists(QCoreApplication::applicationDirPath() + "/.timetable-update.lock") || !instanceLock.tryLock(0))
     {

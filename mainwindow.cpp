@@ -129,9 +129,10 @@ MainWindow::MainWindow(QWidget *parent)
 }
 
 // 起動時に開く時間割ファイルを受け取って画面全体を初期化する
-MainWindow::MainWindow(const QString &startupScheduleFilePath, QWidget *parent)
+MainWindow::MainWindow(const QString &startupScheduleFilePath, QWidget *parent, const QString &localDataRoot)
     : QMainWindow(parent),
       ui(new Ui::MainWindow),
+      localData(QCoreApplication::applicationDirPath(), localDataRoot),
       startupScheduleFilePath(startupScheduleFilePath)
 {
     ui->setupUi(this);
@@ -139,7 +140,8 @@ MainWindow::MainWindow(const QString &startupScheduleFilePath, QWidget *parent)
     setWindowTitle("塾時間割表");
     // resize(1500, 760);
 
-    loadMasterData();
+    setupMainTabDiagnostics();
+    loadMasterData(true);
     loadApplicationState();
 
     setupActions();
@@ -191,68 +193,6 @@ void MainWindow::closeEvent(QCloseEvent *event)
 
     saveApplicationState();
     event->accept();
-}
-
-// 前回終了時の週・タブ・ウィンドウ状態を読み込む
-void MainWindow::loadApplicationState()
-{
-    scheduleEditLocked = true;
-
-    QByteArray bytes;
-    if (!readDataFile(dataFilePath("appState"), &bytes)) return;
-    const QJsonDocument document = QJsonDocument::fromJson(bytes);
-
-    const QJsonObject root = document.object();
-
-    if (scheduleEditLockedOnStartup == 0)
-    {
-        scheduleEditLocked = root.value("scheduleEditLocked").toBool(true);
-    }
-
-    const QDate savedMonday =
-        QDate::fromString(root.value("scheduleMonday").toString(), "yyyy-MM-dd");
-
-    if (savedMonday.isValid())
-    {
-        startupScheduleMonday = mondayOf(savedMonday);
-    }
-
-    const QByteArray geometry =
-        QByteArray::fromBase64(root.value("windowGeometry").toString().toLatin1());
-
-    if (!geometry.isEmpty())
-    {
-        restoreGeometry(geometry);
-    }
-
-    const QString tabName = root.value("mainTabName").toString();
-    for (int index = 0; index < ui->mainTabWidget->count(); ++index)
-    {
-        if (ui->mainTabWidget->widget(index)->objectName() == tabName)
-        {
-            ui->mainTabWidget->setCurrentIndex(index);
-            return;
-        }
-    }
-    if (QWidget *tab = legacyMainTab(root.value("mainTabIndex").toInt(-1)))
-        ui->mainTabWidget->setCurrentWidget(tab);
-}
-
-// 現在の週・タブ・ウィンドウ状態を保存する
-bool MainWindow::saveApplicationState()
-{
-    QJsonObject root;
-    root["scheduleMonday"] = scheduleMonday.toString("yyyy-MM-dd");
-    QWidget *tab = ui->mainTabWidget->currentWidget();
-    root["mainTabName"] = tab->objectName();
-    const int newTabIndex = ui->mainTabWidget->indexOf(ui->studentScheduleTab);
-    const int index = ui->mainTabWidget->currentIndex();
-    root["mainTabIndex"] = index == newTabIndex ? 0 : index - (index > newTabIndex ? 1 : 0);
-    root["scheduleEditLocked"] = scheduleEditLocked;
-    root["windowGeometry"] =
-        QString::fromLatin1(saveGeometry().toBase64());
-
-    return writeDataFile(dataFilePath("appState"), QJsonDocument(root).toJson(QJsonDocument::Indented));
 }
 
 // 保存済みの画面状態と手編集したマニュアルの番号は従来の対応を保つ。
@@ -309,9 +249,10 @@ void MainWindow::openTeacherDataFileLocation()
 }
 
 // マスターJSONを正規化して各設定をメンバーへ読み込む
-void MainWindow::loadMasterData()
+void MainWindow::loadMasterData(bool initializeLocalSettings)
 {
     QJsonObject root = loadMasterJson();
+    if (initializeLocalSettings) loadLocalSettings(root);
     normalizeMasterJson(&root);
     if (!masterLoadFailed) saveMasterJson(root);
 
@@ -391,12 +332,7 @@ void MainWindow::loadMasterData()
         qBound(0, readInt("teacherScheduleIncludeEmptyStudentSlots", teacherScheduleIncludeEmptyStudentSlots), 1);
     teacherScheduleIncludeEmptySlots =
         qBound(0, readInt("teacherScheduleIncludeEmptySlots", teacherScheduleIncludeEmptySlots), 1);
-    schedulePdfOutputDir =
-        readText("schedulePdfOutputDir", schedulePdfOutputDir);
-    guidanceReportPdfDir =
-        readText("guidanceReportPdfDir", guidanceReportPdfDir);
-    guidanceReportPdfOutputDir =
-        readText("guidanceReportPdfOutputDir", guidanceReportPdfOutputDir);
+    applyPdfDirectories(root);
     guidanceReportPdfRemoveSpacesFromAutoInput =
         qBound(0, readInt("guidanceReportPdfRemoveSpacesFromAutoInput", guidanceReportPdfRemoveSpacesFromAutoInput), 1);
     studentSelectionVisibleRowCount =
@@ -664,9 +600,6 @@ void MainWindow::normalizeMasterJson(QJsonObject *root) const
     normalizeInt("teacherScheduleFontPointSize", teacherScheduleFontPointSize, 5, 24);
     normalizeInt("teacherScheduleIncludeEmptyStudentSlots", teacherScheduleIncludeEmptyStudentSlots, 0, 1);
     normalizeInt("teacherScheduleIncludeEmptySlots", teacherScheduleIncludeEmptySlots, 0, 1);
-    normalizeText("schedulePdfOutputDir", schedulePdfOutputDir);
-    normalizeText("guidanceReportPdfDir", guidanceReportPdfDir);
-    normalizeText("guidanceReportPdfOutputDir", guidanceReportPdfOutputDir);
     normalizeInt("guidanceReportPdfRemoveSpacesFromAutoInput", guidanceReportPdfRemoveSpacesFromAutoInput, 0, 1);
     normalizeInt("studentSelectionVisibleRowCount", studentSelectionVisibleRowCount, 1, 30);
     (*root)["scheduleEditConfirmOnUnlock"] = EditPassword::normalizeUnlockMethod(
@@ -1238,9 +1171,10 @@ void MainWindow::showSettingsDialog(int initialTab)
     QJsonObject root = loadMasterJson();
     if (masterLoadFailed) return;
     normalizeMasterJson(&root);
+    const QJsonObject shown = withPdfDirectories(root);
 
     SettingsDialog dialog(
-        root,
+        shown,
         days,
         periods,
         !scheduleEditLocked,
@@ -1253,6 +1187,12 @@ void MainWindow::showSettingsDialog(int initialTab)
     }
 
     QJsonObject updatedSettings = dialog.settings();
+    QJsonObject updatedLocal;
+    if (!splitPdfDirectoryChanges(shown, root, &updatedSettings, &updatedLocal))
+    {
+        QMessageBox::warning(this, "保存先の設定", "PDFフォルダーは実行フォルダーからの相対パス、またはドライブ名を含む絶対パスで入力してください。");
+        return;
+    }
     normalizeMasterJson(&updatedSettings);
 
     const QStringList updatedDays = dialog.days();
@@ -1267,8 +1207,9 @@ void MainWindow::showSettingsDialog(int initialTab)
         updatedSettings.value("genders") != root.value("genders") ||
         updatedSettings.value("subjects") != root.value("subjects");
     const bool jsonSettingsChanged = updatedSettings != root;
+    const bool localSettingsChanged = updatedLocal != localSettings;
 
-    if (!scheduleStructureChanged && !jsonSettingsChanged)
+    if (!scheduleStructureChanged && !jsonSettingsChanged && !localSettingsChanged)
     {
         statusBar()->showMessage("設定に変更はありません", 2000);
         return;
@@ -1369,6 +1310,17 @@ void MainWindow::showSettingsDialog(int initialTab)
         return;
     }
 
+    const bool localSaved = !localSettingsChanged || saveLocalSettings(updatedLocal);
+    if (!jsonSettingsChanged && !scheduleStructureChanged)
+    {
+        if (localSaved)
+        {
+            applyPdfDirectories(root);
+            statusBar()->showMessage("端末設定を保存しました", 2000);
+        }
+        return;
+    }
+
     const auto sentEntriesBefore = scheduleStructureChanged ? sentStudentScheduleEntries() : QVector<LessonRecord>();
     schedule = migratedSchedule;
     days = updatedDays;
@@ -1378,7 +1330,7 @@ void MainWindow::showSettingsDialog(int initialTab)
         scheduleStructureChanged,
         masterListsChanged);
     applyManualStyle();
-    statusBar()->showMessage("設定を保存しました", 2000);
+    statusBar()->showMessage(localSaved ? "設定を保存しました" : "共有設定を反映しました。端末設定は保存できませんでした", 3000);
 }
 
 // 旧メニューから統合設定画面の基本データタブを開く
@@ -1438,6 +1390,7 @@ void MainWindow::setupActions()
         if (!QDir().mkpath(path) || !QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
             QMessageBox::warning(this, "バックアップ", "バックアップフォルダーを開けませんでした。\n" + path);
     });
+    connect(ui->actionOpenLocalData, &QAction::triggered, this, &MainWindow::openLocalDataDirectory);
     connect(ui->actionScheduleLoad, &QAction::triggered, this, &MainWindow::loadScheduleButton);
     connect(
         ui->actionScheduleSave,

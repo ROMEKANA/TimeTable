@@ -222,16 +222,7 @@ void MainWindow::exportSchedulePdf()
         return;
     }
 
-    QDir outputDir(schedulePdfOutputDir.trimmed());
-
-    if (schedulePdfOutputDir.trimmed().isEmpty() || outputDir.isRelative())
-    {
-        outputDir = QDir(
-            QCoreApplication::applicationDirPath() + "/" +
-            (schedulePdfOutputDir.trimmed().isEmpty()
-                 ? QString("schedulePDF")
-                 : schedulePdfOutputDir.trimmed()));
-    }
+    QDir outputDir(lastDialogDirectory("lastSchedulePdfDirectory", resolvedPdfDirectory(schedulePdfOutputDir)));
 
     if (!outputDir.exists())
     {
@@ -249,6 +240,7 @@ void MainWindow::exportSchedulePdf()
         return;
     }
 
+    rememberDialogDirectory("lastSchedulePdfDirectory", filePath);
     if (!filePath.endsWith(".pdf", Qt::CaseInsensitive))
     {
         filePath += ".pdf";
@@ -933,16 +925,7 @@ void MainWindow::exportSalaryStatementPdf()
         return;
     }
 
-    QDir outputDir(schedulePdfOutputDir.trimmed());
-
-    if (schedulePdfOutputDir.trimmed().isEmpty() || outputDir.isRelative())
-    {
-        outputDir = QDir(
-            QCoreApplication::applicationDirPath() + "/" +
-            (schedulePdfOutputDir.trimmed().isEmpty()
-                 ? QString("schedulePDF")
-                 : schedulePdfOutputDir.trimmed()));
-    }
+    QDir outputDir(lastDialogDirectory("lastSchedulePdfDirectory", resolvedPdfDirectory(schedulePdfOutputDir)));
 
     if (!outputDir.exists() && !outputDir.mkpath("."))
     {
@@ -969,6 +952,7 @@ void MainWindow::exportSalaryStatementPdf()
         return;
     }
 
+    rememberDialogDirectory("lastSchedulePdfDirectory", filePath);
     if (!filePath.endsWith(".pdf", Qt::CaseInsensitive))
     {
         filePath += ".pdf";

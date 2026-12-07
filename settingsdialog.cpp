@@ -8,6 +8,7 @@
 #include <QColorDialog>
 #include <QDir>
 #include <QFileDialog>
+#include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QLineEdit>
@@ -73,6 +74,12 @@ SettingsDialog::SettingsDialog(
 
     loadSettings();
     setupColorButtons();
+    // 表示時に色表記やフォント名が補正されても、利用者の変更として保存しない。
+    collectSettings();
+    initialFormSettings = resultSettings;
+    resultSettings = sourceSettings;
+    resultDays = sourceDays;
+    resultPeriods = sourcePeriods;
 
     connect(ui->scheduleEditUnlockMethodComboBox, &QComboBox::currentIndexChanged,
         this, &SettingsDialog::selectUnlockMethod);
@@ -97,7 +104,7 @@ SettingsDialog::SettingsDialog(
         {
             selectDirectory(
                 ui->schedulePdfOutputDirLineEdit,
-                "PDFの共通保存先フォルダを選択");
+                "PDFの保存先フォルダーを選択");
         });
     connect(
         ui->guidanceReportPdfDirButton,
@@ -451,6 +458,10 @@ void SettingsDialog::acceptSettings()
     }
 
     collectSettings();
+    QJsonObject changedSettings = sourceSettings;
+    for (auto it = resultSettings.constBegin(); it != resultSettings.constEnd(); ++it)
+        if (it.value() != initialFormSettings.value(it.key())) changedSettings[it.key()] = it.value();
+    resultSettings = changedSettings;
     QDialog::accept();
 }
 
@@ -504,7 +515,7 @@ void SettingsDialog::selectDirectory(QLineEdit *lineEdit, const QString &title)
     const QString selectedPath = QFileDialog::getExistingDirectory(
         this,
         title,
-        currentPath);
+        QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(currentPath));
 
     if (!selectedPath.isEmpty())
     {

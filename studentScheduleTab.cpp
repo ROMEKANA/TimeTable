@@ -69,7 +69,9 @@ void MainWindow::setupStudentScheduleTab()
     connect(ui->mainTabWidget, &QTabWidget::currentChanged, this, [this]
     {
         if (ui->mainTabWidget->currentWidget() != ui->studentScheduleTab) return;
-        if (!updateCell()) return;
+        const bool updated = updateCell();
+        logTabEvent(updated ? "student-schedule updateCell ok" : "student-schedule updateCell failed");
+        if (!updated) return;
         renderStudentScheduleList();
     });
     renderStudentScheduleList();

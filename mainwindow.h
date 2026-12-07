@@ -3,6 +3,7 @@
 
 #include "manualdocument.h"
 #include "dataIntegrity.h"
+#include "localdata.h"
 #include "studentSchedule.h"
 #include <QCoreApplication>
 
@@ -155,11 +156,17 @@ protected:
 
 public:
     explicit MainWindow(QWidget *parent = nullptr); // メイン画面を生成して各タブを初期化する
-    explicit MainWindow(const QString &startupScheduleFilePath, QWidget *parent = nullptr); // 指定された時間割ファイルを開いてメイン画面を生成する
+    explicit MainWindow(const QString &startupScheduleFilePath, QWidget *parent = nullptr, const QString &localDataRoot = {});
     ~MainWindow() override; // UIリソースを解放する
 
 private:
     Ui::MainWindow *ui;
+    LocalData localData;
+    QJsonObject localSettings;
+    bool applicationStateReadable = true;
+    bool localSettingsReadable = true;
+    bool tabDiagnosticsEnabled = false;
+    QString previousMainTab;
 
     // master data
     QStringList days = {"月", "火", "水", "木", "金", "土"};
@@ -262,7 +269,7 @@ private:
     QString dataFilePath(QString data); // dataフォルダ内のJSONファイルパスを作る
     void openStudentDataFileLocation(); // students.jsonを選択した状態でdataフォルダを開く
     void openTeacherDataFileLocation(); // teachers.jsonを選択した状態でdataフォルダを開く
-    void loadMasterData(); // マスターデータと各種設定を読み込む
+    void loadMasterData(bool initializeLocalSettings = false); // マスターデータと各種設定を読み込む
     void showSettingsDialog(int initialTab = 0); // 統合設定ダイアログを表示する
     void showMasterDataDialog(); // マスターデータ編集ダイアログを表示する
     void showScheduleColorDialog(); // 時間割の表示色設定ダイアログを表示する
@@ -276,6 +283,21 @@ private:
     void updateEditModeUi(); // 共通ボタンと各タブにモードを反映する
     void loadApplicationState(); // 前回終了時の週やウィンドウ状態を復元する
     bool saveApplicationState(); // 現在の週やウィンドウ状態を保存する
+    bool saveLocalData(const QString &name, const QJsonObject &object, bool notify = true);
+    void loadLocalSettings(const QJsonObject &legacyMaster);
+    bool saveLocalSettings(const QJsonObject &settings, bool notify = true);
+    void applyPdfDirectories(const QJsonObject &master);
+    QJsonObject withPdfDirectories(QJsonObject master) const;
+    bool splitPdfDirectoryChanges(const QJsonObject &shown, const QJsonObject &original,
+                                  QJsonObject *shared, QJsonObject *local) const;
+    QString resolvedPdfDirectory(const QString &path) const;
+    bool setLocalPdfDirectory(const QString &key, const QString &directory);
+    QString lastDialogDirectory(const QString &key, const QString &fallback) const;
+    void rememberDialogDirectory(const QString &key, const QString &filePath);
+    void openLocalDataDirectory();
+    void setupMainTabDiagnostics();
+    void activateMainTab(QWidget *tab, const char *reason);
+    void logTabEvent(const QString &event) const;
     void selectGuidanceReportPdfDirectory(); // 分割前の指導報告書PDFを検索するフォルダを選択して保存する
     void selectGuidanceReportPdfOutputDirectory(); // 分割後の指導報告書PDFを保存するフォルダを選択して保存する
 

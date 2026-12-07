@@ -163,7 +163,9 @@ void MainWindow::recreateGuidanceReportPdfDocument()
 // 指導報告書PDFタブを最新の時間割内容へ更新する
 void MainWindow::activateGuidanceReportPdfTab()
 {
-    if (!updateCell()) return;
+    const bool updated = updateCell();
+    logTabEvent(updated ? "guidance-pdf updateCell ok" : "guidance-pdf updateCell failed");
+    if (!updated) return;
     refreshGuidanceReportTeacherList();
 }
 
@@ -173,17 +175,14 @@ void MainWindow::selectGuidanceReportPdfDirectory()
     const QString selectedDirectory = QFileDialog::getExistingDirectory(
         this,
         "指導報告書の場所を選択",
-        guidanceReportPdfDir);
+        resolvedPdfDirectory(guidanceReportPdfDir));
 
     if (selectedDirectory.isEmpty())
     {
         return;
     }
 
-    QJsonObject root = loadMasterJson();
-    root["guidanceReportPdfDir"] = QDir::fromNativeSeparators(selectedDirectory);
-
-    if (!saveMasterJson(root))
+    if (!setLocalPdfDirectory("guidanceReportPdfDir", selectedDirectory))
     {
         return;
     }
@@ -200,18 +199,14 @@ void MainWindow::selectGuidanceReportPdfOutputDirectory()
     const QString selectedDirectory = QFileDialog::getExistingDirectory(
         this,
         "分割後の指導報告書の保存先を選択",
-        guidanceReportPdfOutputDir);
+        resolvedPdfDirectory(guidanceReportPdfOutputDir));
 
     if (selectedDirectory.isEmpty())
     {
         return;
     }
 
-    QJsonObject root = loadMasterJson();
-    root["guidanceReportPdfOutputDir"] =
-        QDir::fromNativeSeparators(selectedDirectory);
-
-    if (!saveMasterJson(root))
+    if (!setLocalPdfDirectory("guidanceReportPdfOutputDir", selectedDirectory))
     {
         return;
     }
@@ -500,7 +495,7 @@ void MainWindow::loadGuidanceReportEntriesForSelectedTeacher()
 // 設定フォルダ内で更新日時が最も新しいPDFを開く
 void MainWindow::loadLatestGuidanceReportPdf()
 {
-    QDir directory(guidanceReportPdfDir);
+    QDir directory(resolvedPdfDirectory(guidanceReportPdfDir));
     directory.setNameFilters({"*.pdf"});
     directory.setFilter(QDir::Files | QDir::Readable);
     directory.setSorting(QDir::Time);
@@ -525,11 +520,12 @@ void MainWindow::selectGuidanceReportPdf()
     const QString filePath = QFileDialog::getOpenFileName(
         this,
         "指導報告書PDFを開く",
-        guidanceReportPdfDir,
+        lastDialogDirectory("lastGuidancePdfDirectory", resolvedPdfDirectory(guidanceReportPdfDir)),
         "PDFファイル (*.pdf)");
 
     if (!filePath.isEmpty())
     {
+        rememberDialogDirectory("lastGuidancePdfDirectory", filePath);
         loadGuidanceReportPdfFile(filePath);
     }
 }
@@ -723,7 +719,7 @@ void MainWindow::advanceGuidanceReportPdfPage()
 QString MainWindow::uniqueGuidanceReportPdfPath(
     const QString &baseName) const
 {
-    const QDir outputDirectory(guidanceReportPdfOutputDir);
+    const QDir outputDirectory(resolvedPdfDirectory(guidanceReportPdfOutputDir));
     QString candidate = outputDirectory.filePath(baseName + ".pdf");
     int suffix = 1;
 
@@ -759,7 +755,7 @@ bool MainWindow::splitAndRenameGuidanceReportPdf()
         return false;
     }
 
-    QDir outputDirectory(guidanceReportPdfOutputDir);
+    QDir outputDirectory(resolvedPdfDirectory(guidanceReportPdfOutputDir));
 
     if (!outputDirectory.exists() && !outputDirectory.mkpath("."))
     {

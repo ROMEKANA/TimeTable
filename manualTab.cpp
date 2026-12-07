@@ -56,7 +56,7 @@ void MainWindow::setupManualTab()
         }
         if (url.host() == "tab" && value == "student-schedule")
         {
-            ui->mainTabWidget->setCurrentWidget(ui->studentScheduleTab);
+            activateMainTab(ui->studentScheduleTab, "manual-link");
             return;
         }
         bool ok = false;
@@ -64,7 +64,7 @@ void MainWindow::setupManualTab()
         if (!ok) return;
         if (url.host() == "tab")
         {
-            if (QWidget *tab = legacyMainTab(index)) ui->mainTabWidget->setCurrentWidget(tab);
+            if (QWidget *tab = legacyMainTab(index)) activateMainTab(tab, "manual-link");
         }
         else if (url.host() == "settings" && index >= 0 && index <= SettingsDialog::StudentScheduleTab)
             showSettingsDialog(index);

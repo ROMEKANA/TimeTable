@@ -257,7 +257,7 @@ void MainWindow::loadLatestSchedule()
 
         if (loadScheduleFromFilePath(filePath))
         {
-            ui->mainTabWidget->setCurrentIndex(0);
+            activateMainTab(ui->scheduleTab, "startup-schedule-file");
             statusBar()->showMessage(
                 lastScheduleLoadCreated
                     ? "読み込めない時間割をバックアップし、同じ週を新規作成しました"

@@ -1219,6 +1219,7 @@
     <addaction name="actionScheduleLoad"/>
     <addaction name="actionScheduleSave"/>
     <addaction name="actionOpenBackups"/>
+    <addaction name="actionOpenLocalData"/>
     <addaction name="actionSchedulePrint"/>
     <addaction name="actionSchedulePdfOutput"/>
     <addaction name="separator"/>
@@ -1281,6 +1282,11 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Shift+O</string>
+   </property>
+  </action>
+  <action name="actionOpenLocalData">
+   <property name="text">
+    <string>端末設定フォルダーを開く</string>
    </property>
   </action>
   <action name="actionOpenBackups">
