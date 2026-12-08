@@ -1,4 +1,5 @@
 #include "settingsdialog.h"
+#include "studentListPrint.h"
 #include "studentSchedule.h"
 #include "editpassword.h"
 #include "ui_settingsdialog.h"
@@ -7,6 +8,7 @@
 #include <QColor>
 #include <QColorDialog>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QCoreApplication>
 #include <QJsonArray>
@@ -73,6 +75,7 @@ SettingsDialog::SettingsDialog(
     ui->scheduleStructureGroupBox->setEnabled(scheduleStructureEditable);
     ui->scheduleStructureNoticeLabel->setVisible(!scheduleStructureEditable);
 
+    setupStudentListPrintFields();
     loadSettings();
     setupColorButtons();
     // 表示時に色表記やフォント名が補正されても、利用者の変更として保存しない。
@@ -237,9 +240,64 @@ QStringList SettingsDialog::selectedDays() const
     return values;
 }
 
+// 保存値の補正と同じ入力範囲を使い、出力タブのグループ内にまとめる。
+void SettingsDialog::setupStudentListPrintFields()
+{
+    auto *form = ui->studentListPrintFormLayout;
+    for (const auto &field : StudentListPrint::integerFields)
+    {
+        auto *input = new QSpinBox(ui->studentListPrintGroupBox);
+        input->setObjectName(QString::fromLatin1(field.key) + "SpinBox");
+        input->setRange(field.minimum, field.maximum);
+        input->setSuffix(field.suffix);
+        form->addRow(field.label, input);
+        studentListPrintInputs.append(input);
+    }
+
+    studentListPrintLineWidth = new QDoubleSpinBox(ui->studentListPrintGroupBox);
+    studentListPrintLineWidth->setObjectName("studentListPrintLineWidthPtSpinBox");
+    studentListPrintLineWidth->setDecimals(1);
+    studentListPrintLineWidth->setSingleStep(0.1);
+    studentListPrintLineWidth->setRange(StudentListPrint::minimumLineWidthPt, StudentListPrint::maximumLineWidthPt);
+    studentListPrintLineWidth->setSuffix(" pt");
+    form->insertRow(3, "罫線の太さ", studentListPrintLineWidth);
+    setTabOrder(studentListPrintInputs.at(2), studentListPrintLineWidth);
+    setTabOrder(studentListPrintLineWidth, studentListPrintInputs.at(3));
+
+    auto *resetButton = new QPushButton("生徒一覧印刷を初期値に戻す", ui->studentListPrintGroupBox);
+    resetButton->setObjectName("studentListPrintResetButton");
+    resetButton->setAutoDefault(false);
+    form->addRow(resetButton);
+    connect(resetButton, &QPushButton::clicked, this, [this]()
+    {
+        studentListPrintResetRequested = true;
+        setStudentListPrintFields({});
+    });
+}
+
+void SettingsDialog::setStudentListPrintFields(const StudentListPrint::Settings &settings)
+{
+    qsizetype index = 0;
+    for (const auto &field : StudentListPrint::integerFields)
+        studentListPrintInputs.at(index++)->setValue(settings.*field.value);
+    studentListPrintLineWidth->setValue(settings.lineWidthPt);
+}
+
+StudentListPrint::Settings SettingsDialog::studentListPrintFormSettings() const
+{
+    StudentListPrint::Settings settings;
+    qsizetype index = 0;
+    for (const auto &field : StudentListPrint::integerFields)
+        settings.*field.value = studentListPrintInputs.at(index++)->value();
+    settings.lineWidthPt = studentListPrintLineWidth->value();
+    return settings;
+}
+
 // JSON設定を各入力欄へ読み込む
 void SettingsDialog::loadSettings()
 {
+    setStudentListPrintFields(StudentListPrint::Settings::fromSettings(sourceSettings));
+
     for (QCheckBox *box : dayCheckBoxes())
     {
         box->setChecked(sourceDays.contains(box->text()));
@@ -485,10 +543,27 @@ void SettingsDialog::acceptSettings()
         return;
     }
 
+    const auto printSettings = studentListPrintFormSettings();
+    const QString printError = printSettings.validationError();
+    if (!printError.isEmpty())
+    {
+        setCurrentTab(ScheduleOutputTab);
+        ui->scheduleOutputScrollArea->ensureWidgetVisible(ui->studentListPrintGroupBox);
+        QMessageBox::warning(this, "生徒一覧印刷の設定を保存できません", printError);
+        return;
+    }
+
     collectSettings();
     QJsonObject changedSettings = sourceSettings;
     for (auto it = resultSettings.constBegin(); it != resultSettings.constEnd(); ++it)
         if (it.value() != initialFormSettings.value(it.key())) changedSettings[it.key()] = it.value();
+
+    // 列幅・余白・人数などは組み合わせで検証するため、変更時も一括で保存する。
+    const QJsonObject printFields = printSettings.toSettings();
+    if (studentListPrintResetRequested || printFields != StudentListPrint::Settings::fromSettings(sourceSettings).toSettings())
+        for (auto it = printFields.constBegin(); it != printFields.constEnd(); ++it)
+            changedSettings[it.key()] = it.value();
+
     resultSettings = changedSettings;
     QDialog::accept();
 }

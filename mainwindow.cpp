@@ -313,6 +313,7 @@ void MainWindow::loadMasterData(bool initializeLocalSettings)
         qBound(20, readInt("schedulePrintTeacherHeaderHeight", schedulePrintTeacherHeaderHeight), 500);
     schedulePrintAutoShrinkText =
         qBound(0, readInt("schedulePrintAutoShrinkText", schedulePrintAutoShrinkText), 1);
+    studentListPrintSettings = StudentListPrint::Settings::fromSettings(root);
     studentScheduleTemplate = StudentSchedule::TextTemplate::fromSettings(root);
     studentHonorificEnabled =
         qBound(0, readInt("studentHonorificEnabled", studentHonorificEnabled), 1);

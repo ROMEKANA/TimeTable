@@ -21,6 +21,7 @@
 #include <QFontMetrics>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QListWidgetItem>
@@ -35,6 +36,7 @@
 #include <QPen>
 #include <QPrintDialog>
 #include <QPrintPreviewDialog>
+#include <QPrintPreviewWidget>
 #include <QPrinter>
 #include <QPointF>
 #include <QPushButton>
@@ -159,6 +161,7 @@ void MainWindow::setupExportTab()
     connect(ui->printButton, &QPushButton::clicked, this, &MainWindow::showSchedulePrintPreview);
     connect(ui->schedulePdfOutputButton, &QPushButton::clicked, this, &MainWindow::exportSchedulePdf);
     connect(ui->printButton_2, &QPushButton::clicked, this, &MainWindow::showTeacherDailyPrintPreview);
+    connect(ui->studentListPrintButton, &QPushButton::clicked, this, &MainWindow::showStudentListPrintPreview);
     connect(ui->outputStudentSchedule, &QPushButton::clicked, this, &MainWindow::copyStudentScheduleToClipboard);
     connect(ui->outputStudentScheduleForDateRange, &QPushButton::clicked, this, &MainWindow::copyStudentScheduleForDateRangeToClipboard);
     connect(ui->salaryStatementButton, &QPushButton::clicked, this, &MainWindow::showSalaryStatementPrintPreview);
@@ -203,6 +206,121 @@ void MainWindow::showSchedulePrintPreview()
         &MainWindow::renderScheduleForPrint);
 
     preview.exec();
+}
+
+// 読み込み済みの生徒を画面と同じ順で印刷し、時間割や生徒の保存処理を通さない。
+void MainWindow::showStudentListPrintPreview()
+{
+    QList<StudentListPrint::Row> rows;
+    for (const GradeStudents &group : allStudents)
+        for (const StudentData &student : group.students)
+            rows.append({group.Grade, student.Name, student.school});
+
+    if (rows.isEmpty())
+    {
+        QMessageBox::information(this, "生徒一覧印刷", "登録されている生徒がいません。");
+        return;
+    }
+
+    const auto settings = studentListPrintSettings;
+    QPrinter previewPrinter(QPrinter::HighResolution);
+    previewPrinter.setOutputFormat(QPrinter::PdfFormat);
+    const QString layoutError = StudentListPrint::configurePrinter(previewPrinter, settings);
+    if (!layoutError.isEmpty())
+    {
+        QMessageBox::warning(this, "生徒一覧印刷", layoutError);
+        return;
+    }
+
+    // 用紙と余白は設定画面で管理し、プレビュー内ではページ移動・拡大縮小と印刷を行う。
+    QDialog dialog(this);
+    dialog.setObjectName("studentListPrintPreviewDialog");
+    dialog.setWindowTitle("生徒一覧 - 印刷プレビュー");
+    dialog.resize(800, 720);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *toolbar = new QHBoxLayout;
+    auto *preview = new QPrintPreviewWidget(&previewPrinter, &dialog);
+    auto *previous = new QPushButton("前のページ", &dialog);
+    auto *next = new QPushButton("次のページ", &dialog);
+    auto *pages = new QLabel(&dialog);
+    auto *zoomOut = new QPushButton("縮小", &dialog);
+    auto *zoomIn = new QPushButton("拡大", &dialog);
+    auto *fit = new QPushButton("全体表示", &dialog);
+    for (auto *button : {previous, next, zoomOut, zoomIn, fit})
+        button->setAutoDefault(false);
+    toolbar->addWidget(previous);
+    toolbar->addWidget(pages);
+    toolbar->addWidget(next);
+    toolbar->addStretch();
+    toolbar->addWidget(zoomOut);
+    toolbar->addWidget(zoomIn);
+    toolbar->addWidget(fit);
+    layout->addLayout(toolbar);
+    layout->addWidget(preview);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto *print = buttons->addButton("印刷…", QDialogButtonBox::ActionRole);
+    print->setAutoDefault(false);
+    layout->addWidget(buttons);
+
+    connect(previous, &QPushButton::clicked, preview, [preview]() { preview->setCurrentPage(preview->currentPage() - 1); });
+    connect(next, &QPushButton::clicked, preview, [preview]() { preview->setCurrentPage(preview->currentPage() + 1); });
+    connect(zoomOut, &QPushButton::clicked, preview, [preview]() { preview->zoomOut(); });
+    connect(zoomIn, &QPushButton::clicked, preview, [preview]() { preview->zoomIn(); });
+    connect(fit, &QPushButton::clicked, preview, &QPrintPreviewWidget::fitInView);
+    connect(preview, &QPrintPreviewWidget::previewChanged, &dialog, [=]()
+    {
+        pages->setText(QString("%1 / %2").arg(preview->currentPage()).arg(preview->pageCount()));
+        previous->setEnabled(preview->currentPage() > 1);
+        next->setEnabled(preview->currentPage() < preview->pageCount());
+    });
+
+    QString previewError;
+    connect(preview, &QPrintPreviewWidget::paintRequested, &dialog, [&](QPrinter *printer)
+    {
+        previewError = StudentListPrint::render(*printer, rows, settings);
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(print, &QPushButton::clicked, &dialog, [&]()
+    {
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setDocName("生徒一覧");
+        if (printer.outputFormat() == QPrinter::NativeFormat)
+        {
+            // 初期表示をA4縦にし、プリンター選択後に実際の用紙と余白を再確認する。
+            StudentListPrint::configurePrinter(printer, settings);
+            QPrintDialog printDialog(&printer, &dialog);
+            printDialog.setOptions(QAbstractPrintDialog::PrintToFile | QAbstractPrintDialog::PrintCollateCopies);
+            if (printDialog.exec() != QDialog::Accepted)
+                return;
+        }
+        else
+        {
+            // プリンターがない端末では、既存のQtプレビューと同様にPDFへ保存できる。
+            QFileDialog fileDialog(&dialog, "生徒一覧をPDFに保存", "生徒一覧.pdf", "PDF (*.pdf)");
+            fileDialog.setAcceptMode(QFileDialog::AcceptSave);
+            fileDialog.setDefaultSuffix("pdf");
+            if (fileDialog.exec() != QDialog::Accepted)
+                return;
+            printer.setOutputFileName(fileDialog.selectedFiles().constFirst());
+        }
+
+        QString error = StudentListPrint::configurePrinter(printer, settings);
+        if (error.isEmpty())
+            error = StudentListPrint::render(printer, rows, settings);
+        if (error.isEmpty())
+            dialog.accept();
+        else
+            QMessageBox::warning(&dialog, "生徒一覧印刷", error);
+    });
+
+    preview->updatePreview();
+    if (!previewError.isEmpty())
+    {
+        QMessageBox::warning(this, "生徒一覧印刷", previewError);
+        return;
+    }
+    dialog.exec();
 }
 
 // 現在の時間割を指定先のPDFへ出力する

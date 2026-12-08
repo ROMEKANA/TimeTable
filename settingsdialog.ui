@@ -1437,6 +1437,14 @@
             </widget>
            </item>
            <item>
+            <widget class="QGroupBox" name="studentListPrintGroupBox">
+             <property name="title">
+              <string>生徒一覧印刷</string>
+             </property>
+             <layout class="QFormLayout" name="studentListPrintFormLayout"/>
+            </widget>
+           </item>
+           <item>
             <widget class="QGroupBox" name="pdfOutputDirectoryGroupBox">
              <property name="title">
               <string>時間割表PDF・給与明細PDFの共通保存先</string>

@@ -5,6 +5,7 @@
 #include "dataIntegrity.h"
 #include "localdata.h"
 #include "studentSchedule.h"
+#include "studentListPrint.h"
 #include <QCoreApplication>
 
 #include <QDate>
@@ -223,6 +224,7 @@ private:
     int schedulePrintDayHeaderHeight = 100;
     int schedulePrintTeacherHeaderHeight = 100;
     int schedulePrintAutoShrinkText = 0;
+    StudentListPrint::Settings studentListPrintSettings;
 
     int studentHonorificEnabled = 1;
     StudentSchedule::TextTemplate studentScheduleTemplate;
@@ -556,6 +558,7 @@ private:
     // export Tab
     void setupExportTab(); // export tabのボタンと出力処理を接続する
     void showSchedulePrintPreview(); // 時間割表の印刷プレビューを表示する
+    void showStudentListPrintPreview(); // 登録済みの生徒一覧をプレビューし、印刷する
     void exportSchedulePdf(); // 時間割表をPDFファイルへ出力する
     void showTeacherDailyPrintPreview(); // 講師向け授業一覧の印刷プレビューを表示する
     void showSalaryStatementPrintPreview(); // 給与支払明細書の印刷プレビューを表示する

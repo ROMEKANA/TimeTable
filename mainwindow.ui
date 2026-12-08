@@ -662,6 +662,13 @@
            </widget>
           </item>
           <item>
+           <widget class="QPushButton" name="studentListPrintButton">
+            <property name="text">
+             <string>生徒一覧印刷</string>
+            </property>
+           </widget>
+          </item>
+          <item>
            <widget class="QPushButton" name="outputStudentSchedule">
             <property name="text">
              <string>開いている時間割の生徒予定を出力</string>

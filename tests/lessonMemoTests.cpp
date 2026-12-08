@@ -8,9 +8,11 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -22,6 +24,10 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPdfDocument>
+#include <QPdfSelection>
+#include <QPrintPreviewWidget>
+#include <QPrinter>
 #include <QProcess>
 #include <QPushButton>
 #include <QSpinBox>
@@ -603,6 +609,239 @@ void exerciseLocalData(const QString &base)
     check(read(legacyState) == "broken" && read(master) == masterBeforeClose, "failed local save never falls back to shared storage");
 }
 
+// PDFレンダラーの透明部分は白い用紙として明るさを判定する。
+bool darkOnPaper(QRgb pixel)
+{
+    return (255 - qGray(pixel)) * qAlpha(pixel) > 255 * 80;
+}
+
+// 表の右側の空欄を縦に走査し、罫線の位置をmmに変換する。
+QList<qreal> horizontalRules(QPdfDocument &pdf, int page)
+{
+    const QImage image = pdf.render(page, QSize(840, 1188));
+    check(!image.isNull(), "render the printed roster page");
+    QList<qreal> lines;
+    bool previousDark = false;
+    for (int y = 0; y < image.height(); ++y)
+    {
+        const bool dark = darkOnPaper(image.pixel(700, y));
+        if (dark && !previousDark)
+            lines.append(y / 4.0);
+        previousDark = dark;
+    }
+    return lines;
+}
+
+void exerciseStudentListPrint(const QString &base, const QString &weekPath)
+{
+    QTimer unexpectedDialog;
+    QObject::connect(&unexpectedDialog, &QTimer::timeout, []()
+    {
+        if (const auto *modal = QApplication::activeModalWidget())
+            check(false, qPrintable("unexpected roster dialog: " + modal->windowTitle()));
+    });
+    unexpectedDialog.start(3000);
+
+    const QString studentsPath = base + "/data/students.json";
+    const QString masterPath = base + "/data/master.json";
+    const bool hasJapaneseFonts = !QFontDatabase::families(QFontDatabase::Japanese).isEmpty();
+    const QString firstGrade = hasJapaneseFonts ? "中1" : "G1";
+    const QString secondGrade = hasJapaneseFonts ? "中2" : "G2";
+    auto rosterMaster = QJsonDocument::fromJson(read(masterPath)).object();
+    rosterMaster["grades"] = QJsonArray{firstGrade, secondGrade};
+    put(masterPath, QJsonDocument(rosterMaster).toJson());
+
+    QJsonArray students;
+    for (int i = 20; i >= 1; --i)
+        students.append(QJsonObject{{"name", QString("Student%1").arg(i, 2, 10, QChar('0'))}, {"school", "First School"}});
+    const QByteArray original = QJsonDocument(QJsonObject{{"version", 2}, {"gradeStudents", QJsonArray{
+        QJsonObject{{"grade", secondGrade}, {"students", QJsonArray{QJsonObject{{"name", "Last Student"}, {"school", "Second School"}}}}},
+        QJsonObject{{"grade", firstGrade}, {"students", students}},
+    }}}).toJson();
+    put(studentsPath, original);
+
+    const StudentListPrint::Settings defaults;
+    check(defaults.rowsPerPage == 20 && defaults.blankColumns == 1 && defaults.fontPointSize == 11, "roster print defaults");
+    const auto invalid = StudentListPrint::Settings::fromSettings(
+        {{"studentListPrintRowsPerPage", 0}, {"studentListPrintBlankColumns", "wide"}, {"studentListPrintSchoolWidthMm", -500}});
+    check(invalid.rowsPerPage == 1 && invalid.blankColumns == 1 && invalid.schoolWidthMm == 22, "bound malformed stored fields");
+    const auto overlapping = StudentListPrint::Settings::fromSettings({
+        {"studentListPrintBlankColumns", 5}, {"studentListPrintSchoolWidthMm", 70},
+        {"studentListPrintLeftMarginMm", 40}, {"studentListPrintRightMarginMm", 40},
+    });
+    check(overlapping.toSettings() == defaults.toSettings(), "restore a printable layout when stored fields cannot fit");
+    StudentListPrint::Settings tooDense;
+    tooDense.rowsPerPage = 40;
+    tooDense.fontPointSize = 18;
+    check(!tooDense.validationError().isEmpty(), "reject rows that are too short for the configured text");
+
+    // 実ウィンドウの出力ボタンからプレビューを開き、同じ描画シグナルをPDFへ送って結果を調べる。
+    const auto printFromPreview = [&](MainWindow &window, const QString &path, int dpi, int pageCount, const StudentListPrint::Settings &settings)
+    {
+        auto &button = widget<QPushButton>(window, "studentListPrintButton");
+        auto &tabs = widget<QTabWidget>(window, "mainTabWidget");
+        tabs.setCurrentWidget(&widget<QWidget>(window, "exportTab"));
+        QTimer::singleShot(0, [&]()
+        {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            check(dialog && dialog->objectName() == "studentListPrintPreviewDialog", "open print preview from output tab");
+            auto *preview = dialog->findChild<QPrintPreviewWidget *>();
+            check(preview && preview->pageCount() == pageCount && preview->orientation() == QPageLayout::Portrait,
+                  "preview page count and A4 portrait orientation");
+            preview->setCurrentPage(pageCount);
+            check(preview->currentPage() == pageCount, "preview can navigate to last page");
+
+            QPrinter printer;
+            printer.setOutputFormat(QPrinter::PdfFormat);
+            printer.setOutputFileName(path);
+            printer.setResolution(dpi);
+            check(StudentListPrint::configurePrinter(printer, settings).isEmpty(), "configure test PDF printer");
+            emit preview->paintRequested(&printer);
+            dialog->reject();
+        });
+        button.click();
+        check(read(studentsPath) == original, "printing does not modify student data or order on disk");
+    };
+
+    StudentListPrint::Settings updated;
+    updated.rowsPerPage = 10;
+    updated.blankColumns = 3;
+    updated.fontPointSize = 12;
+    updated.lineWidthPt = 1.0;
+    updated.gradeWidthMm = 20;
+    updated.nameWidthMm = 31;
+    updated.schoolWidthMm = 39;
+    updated.topMarginMm = 12;
+    updated.bottomMarginMm = 16;
+    updated.leftMarginMm = 14;
+    updated.rightMarginMm = 18;
+    const QString initialPath = base + "/roster-initial.pdf";
+    const QString higherDpiPath = base + "/roster-higher-dpi.pdf";
+    {
+        MainWindow window(weekPath, nullptr, base + "/local");
+        printFromPreview(window, initialPath, 72, 2, defaults);
+        printFromPreview(window, higherDpiPath, 600, 2, defaults);
+
+        QTimer::singleShot(0, [&]()
+        {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            check(dialog != nullptr, "open roster settings");
+            auto &tabs = widget<QTabWidget>(*dialog, "settingsTabWidget");
+            tabs.setCurrentWidget(&widget<QWidget>(*dialog, "scheduleOutputTab"));
+            auto *save = widget<QDialogButtonBox>(*dialog, "buttonBox").button(QDialogButtonBox::Save);
+            check(save != nullptr, "find settings save button");
+            for (const auto &field : StudentListPrint::integerFields)
+            {
+                auto &input = widget<QSpinBox>(*dialog, qPrintable(QString::fromLatin1(field.key) + "SpinBox"));
+                check(input.value() == defaults.*field.value, "legacy master uses roster defaults");
+                input.setValue(updated.*field.value);
+            }
+            widget<QDoubleSpinBox>(*dialog, "studentListPrintLineWidthPtSpinBox").setValue(updated.lineWidthPt);
+            auto &leftMargin = widget<QSpinBox>(*dialog, "studentListPrintLeftMarginMmSpinBox");
+            auto &rightMargin = widget<QSpinBox>(*dialog, "studentListPrintRightMarginMmSpinBox");
+            auto &blankColumns = widget<QSpinBox>(*dialog, "studentListPrintBlankColumnsSpinBox");
+            leftMargin.setValue(40);
+            rightMargin.setValue(40);
+            blankColumns.setValue(5);
+            answerDialog(QMessageBox::Ok);
+            save->click();
+            check(QApplication::activeModalWidget() == dialog, "invalid roster layout keeps settings dialog open");
+            leftMargin.setValue(updated.leftMarginMm);
+            rightMargin.setValue(updated.rightMarginMm);
+            blankColumns.setValue(updated.blankColumns);
+            save->click();
+        });
+        widget<QAction>(window, "actionSettings").trigger();
+    }
+
+    QPdfDocument initial;
+    QPdfDocument higherDpi;
+    check(initial.load(initialPath) == QPdfDocument::Error::None &&
+          higherDpi.load(higherDpiPath) == QPdfDocument::Error::None, "load actual roster PDFs");
+    check(initial.pageCount() == 2 && higherDpi.pageCount() == 2 &&
+          initial.pagePointSize(0) == QPageSize(QPageSize::A4).sizePoints(), "21 students print on two A4 portrait pages");
+    const QString firstPage = initial.getAllText(0).text();
+    const QString lastPage = initial.getAllText(1).text();
+    check(firstPage.contains(firstGrade) && firstPage.contains("First School") && lastPage.contains(secondGrade) &&
+          lastPage.contains("Last Student") && lastPage.contains("Second School"), "grade, name and school on each page");
+    check(firstPage.contains("Student01") && firstPage.indexOf("Student01") < firstPage.indexOf("Student20") &&
+          !lastPage.contains("Student20"), "use roster order with first 20 students on page one");
+    if (hasJapaneseFonts)
+        for (const QString &heading : {"学年", "生徒名", "学校名"})
+            check(firstPage.contains(heading) && lastPage.contains(heading), "repeat headings on every page");
+    const auto firstRules = horizontalRules(higherDpi, 0);
+    const auto lastRules = horizontalRules(higherDpi, 1);
+    check(firstRules.size() == 22 && lastRules.size() == 3 && firstRules.mid(0, 3) == lastRules,
+          "final page keeps the same header and row heights");
+    const auto lowerDpiRules = horizontalRules(initial, 0);
+    check(lowerDpiRules.size() == firstRules.size(), "same rules at different printer resolutions");
+    for (qsizetype i = 0; i < firstRules.size(); ++i)
+        check(qAbs(firstRules[i] - lowerDpiRules[i]) <= 0.5, "rule position stays within half a millimeter at 72 and 600 DPI");
+
+    const auto master = [&]() { return QJsonDocument::fromJson(read(masterPath)).object(); };
+    const auto hasStoredSettings = [&](const StudentListPrint::Settings &settings)
+    {
+        const auto stored = master();
+        const auto expected = settings.toSettings();
+        for (auto it = expected.constBegin(); it != expected.constEnd(); ++it)
+            if (stored.value(it.key()) != it.value()) return false;
+        return true;
+    };
+    check(hasStoredSettings(updated), "all roster settings are saved");
+    {
+        MainWindow reopened(weekPath, nullptr, base + "/local");
+        const QString path = base + "/roster-custom.pdf";
+        printFromPreview(reopened, path, 600, 3, updated);
+        QPdfDocument pdf;
+        check(pdf.load(path) == QPdfDocument::Error::None && pdf.pageCount() == 3, "saved row count is used after reopening");
+        const QImage image = pdf.render(0, QSize(840, 1188));
+        check(!image.isNull(), "render customized roster");
+        for (const int x : {56, 136, 260, 416, 533, 650, 768})
+        {
+            bool hasRule = false;
+            for (int dx = -2; dx <= 2; ++dx)
+                hasRule |= darkOnPaper(image.pixel(x + dx, 88));
+            check(hasRule, "custom columns, equally divided blank columns and side margins");
+        }
+        const auto rules = horizontalRules(pdf, 0);
+        // 検出座標は罫線の先頭ピクセルなので、線の太さとレンダラーの丸めを見込む。
+        check(rules.size() == 12 && qAbs(rules.first() - 12) <= 0.75 && qAbs(rules.last() - 281) <= 0.75,
+              "custom top and bottom margins and row count");
+
+        const auto previousSchedulePrint = master().value("schedulePrintFontPointSize");
+        QTimer::singleShot(0, [&]()
+        {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            check(dialog != nullptr, "open roster settings to reset");
+            widget<QPushButton>(*dialog, "studentListPrintResetButton").click();
+            widget<QDialogButtonBox>(*dialog, "buttonBox").button(QDialogButtonBox::Save)->click();
+        });
+        widget<QAction>(reopened, "actionSettings").trigger();
+        check(hasStoredSettings(defaults) &&
+              master().value("schedulePrintFontPointSize") == previousSchedulePrint, "reset only roster settings");
+    }
+
+    // ちょうど満員のページの後や、0件のときに余分なページを開始しない。
+    const QString boundaryPath = base + "/roster-boundary.pdf";
+    QPrinter printer;
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(boundaryPath);
+    check(StudentListPrint::configurePrinter(printer, defaults).isEmpty() &&
+          StudentListPrint::render(printer, {}, defaults).isEmpty() && !QFile::exists(boundaryPath), "empty roster produces no PDF");
+    const QList<StudentListPrint::Row> exactMultiple(40, {firstGrade, QString(160, QChar('W')), "First School"});
+    check(StudentListPrint::render(printer, exactMultiple, defaults).isEmpty(), "print an exact multiple with long names");
+    QPdfDocument exact;
+    check(exact.load(boundaryPath) == QPdfDocument::Error::None && exact.pageCount() == 2, "no extra page for an exact multiple");
+    const QString shortened = exact.getAllText(0).text();
+    check(shortened.contains("…") && shortened.contains("First School") && !shortened.contains(QString(160, QChar('W'))),
+          "long names are elided without obscuring the next cell");
+
+    put(studentsPath, R"({"version":2,"gradeStudents":[]})");
+    MainWindow empty(weekPath, nullptr, base + "/local");
+    answerDialog(QMessageBox::Ok);
+    widget<QPushButton>(empty, "studentListPrintButton").click();
+}
+
 int runIsolated(const QStringList &arguments)
 {
     const QString base = QCoreApplication::applicationDirPath();
@@ -632,6 +871,11 @@ int runIsolated(const QStringList &arguments)
     if (arguments.contains("--settings"))
     {
         exerciseSettings(base, weekPath);
+        return 0;
+    }
+    if (arguments.contains("--student-list-print"))
+    {
+        exerciseStudentListPrint(base, weekPath);
         return 0;
     }
     if (arguments.contains("--local-data"))

@@ -6,11 +6,15 @@
 #include <QStringList>
 #include <QVector>
 
+namespace StudentListPrint { struct Settings; }
+
 class QPushButton;
 class QCheckBox;
 class QColor;
+class QDoubleSpinBox;
 class QLineEdit;
 class QPlainTextEdit;
+class QSpinBox;
 
 namespace Ui
 {
@@ -66,10 +70,16 @@ private:
     QStringList resultPeriods;
     int pendingEditPassword = 0;
     int acceptedUnlockMethod = 1;
+    QVector<QSpinBox *> studentListPrintInputs;
+    QDoubleSpinBox *studentListPrintLineWidth = nullptr;
+    bool studentListPrintResetRequested = false;
 
     QVector<ColorField> colorFields() const; // 色選択ボタンと設定キーの対応を返す
     QVector<QCheckBox *> dayCheckBoxes() const; // 月〜日のチェックボックスを順に返す
     QStringList selectedDays() const; // チェックされた曜日を月〜日順に返す
+    void setupStudentListPrintFields(); // 生徒一覧印刷の入力欄を作る
+    void setStudentListPrintFields(const StudentListPrint::Settings &settings); // 生徒一覧印刷の入力欄へ値を反映する
+    StudentListPrint::Settings studentListPrintFormSettings() const; // 生徒一覧印刷の入力値を取得する
     void loadSettings(); // JSON設定を各入力欄へ読み込む
     void selectUnlockMethod(int method); // 切り替え方式の変更に必要な設定・認証を行う
     void changeEditPassword(); // 親の設定画面を保存するまで新しいパスワードを仮保持する

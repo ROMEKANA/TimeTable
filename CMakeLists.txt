@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.3.46 LANGUAGES CXX)
+project(TimeTable VERSION 0.3.47 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +32,8 @@ set(TIMETABLE_WINDOW_SOURCES
     localdata.h
     windowLocalData.cpp
     studentTab.cpp
+    studentListPrint.cpp
+    studentListPrint.h
     studentScheduleTab.cpp
     studentSchedule.cpp
     studentSchedule.h
@@ -125,9 +127,10 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME data-integrity COMMAND DataIntegrityTests)
 
     add_executable(EditPasswordTests
-        tests/editPasswordTests.cpp editpassword.cpp settingsdialog.cpp settingsdialog.h settingsdialog.ui studentSchedule.cpp)
+        tests/editPasswordTests.cpp editpassword.cpp settingsdialog.cpp settingsdialog.h settingsdialog.ui
+        studentSchedule.cpp studentListPrint.cpp)
     target_include_directories(EditPasswordTests PRIVATE ".")
-    target_link_libraries(EditPasswordTests PRIVATE Qt::Widgets)
+    target_link_libraries(EditPasswordTests PRIVATE Qt::Widgets Qt::PrintSupport)
     add_test(NAME edit-password COMMAND EditPasswordTests)
     set_tests_properties(edit-password PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
 
@@ -146,10 +149,14 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME lesson-memo COMMAND LessonMemoTests)
     add_test(NAME tab-navigation COMMAND LessonMemoTests --tab-navigation --diagnose-tabs)
     add_test(NAME settings COMMAND LessonMemoTests --settings)
+    add_test(NAME student-list-print COMMAND LessonMemoTests --student-list-print)
     add_test(NAME local-data COMMAND LessonMemoTests --local-data)
-    set_tests_properties(lesson-memo tab-navigation settings local-data PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+    set_tests_properties(lesson-memo tab-navigation settings student-list-print local-data
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
+        # Windowsのoffscreenプラグインへシステムフォントの場所を渡す。
+        set_property(TEST student-list-print APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
         add_test(NAME updater-safety COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updaterSafetyTests.ps1")
     endif()
 endif()
