@@ -6,10 +6,11 @@ $testParent = [IO.Path]::GetTempPath().TrimEnd('\')
 $testRoot = Join-Path $testParent ('td-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($testRoot) | Out-Null
 $checks = @{ Count = 0 }
-$console = @{ Answer = 'DEPLOY'; VersionAllowed = $true; Confirmed = 0; Version = [version]'0.3.49'; Fail = ''; FailRollback = $false
-    OnConfirm = $null; OnWrite = $null }
+$console = @{ VersionAllowed = $true; Confirmed = 0; Version = [version]'0.3.49'; Fail = ''; FailRollback = $false
+    AfterIdleCheck = $null; OnWrite = $null }
 $originalWrite = ${function:Set-DeploymentFile}
 $originalVersion = ${function:Get-InstalledVersion}
+$originalIdleCheck = ${function:Assert-ProductionIdle}
 
 function Assert-Deploy([bool]$condition, [string]$message) {
     if (!$condition) { throw $message }
@@ -49,8 +50,16 @@ function Assert-DeployFailure([scriptblock]$operation, [string]$expected) {
 }
 
 function Read-Host {
-    if ($console.OnConfirm) { & $console.OnConfirm }
-    return $console.Answer
+    throw 'Deployment with a selected ZIP must not wait for console input'
+}
+
+function Assert-ProductionIdle([string]$root, $lease, $closingApp, $parentUpdater) {
+    & $originalIdleCheck @PSBoundParameters
+    if ($console.AfterIdleCheck) {
+        $afterCheck = $console.AfterIdleCheck
+        $console.AfterIdleCheck = $null
+        & $afterCheck
+    }
 }
 
 function Get-InstalledVersion([string]$exe) {
@@ -117,11 +126,12 @@ function New-DeployFixture([string]$name) {
     [IO.Directory]::CreateDirectory($work) | Out-Null
     foreach ($file in (Get-RequiredInstalledFiles) + @('defaults/manual.md') + $protected) { Write-FixtureFile $root $file 'old' }
     Write-FixtureFile $root 'Qt6Core.dll' 'same'
-    return @{ Root = (Get-ProductionRoot $root $project); Work = $work; State = @{ KeepWork = $false } }
+    $root = Get-ProductionRoot $root $project
+    return @{ Root = $root; RootStamp = (Get-DeploymentRootStamp $root); Work = $work; State = @{ KeepWork = $false } }
 }
 
 function Invoke-Fixture($fixture, [string]$archive, [switch]$DryRun) {
-    Invoke-ProductionDeployment $fixture.Root $project $fixture.Work $archive -DryRun:$DryRun -state $fixture.State
+    Invoke-ProductionDeployment $fixture.Root $project $fixture.Work $archive -rootStamp $fixture.RootStamp -DryRun:$DryRun -state $fixture.State
 }
 
 function Assert-Unchanged($fixture) {
@@ -132,7 +142,7 @@ function Assert-Unchanged($fixture) {
     Assert-Deploy (!@(Get-SharedSessions $fixture.Root).Count) 'An update session was left behind'
 }
 
-$zip = New-TestZip (Join-Path $testRoot 'saved') '0.3.50'
+$zip = New-TestZip (Join-Path $testRoot 'saved') (Get-ReleaseVersion $project)
 $success = New-DeployFixture 'success'
 $unchangedDll = Join-Path $success.Root 'Qt6Core.dll'
 [IO.File]::SetLastWriteTimeUtc($unchangedDll, [datetime]'2020-01-01')
@@ -159,11 +169,10 @@ Assert-Deploy (!(Test-Path -LiteralPath (Join-Path $repeatWork 'recovery.json'))
 $preview = New-DeployFixture 'preview'
 Invoke-Fixture $preview $zip -DryRun
 Assert-Unchanged $preview
-$cancel = New-DeployFixture 'cancel'
-$console.Answer = ''
-Invoke-Fixture $cancel $zip
-Assert-Unchanged $cancel
-$console.Answer = 'DEPLOY'
+$moved = New-DeployFixture 'moved'
+[IO.Directory]::SetCreationTimeUtc($moved.Root, [datetime]'2020-01-01T00:00:00Z')
+Assert-DeployFailure { Invoke-Fixture $moved $zip } '開始時から配布先フォルダーが変わりました'
+Assert-Unchanged $moved
 
 Assert-DeployFailure { Get-ProductionRoot $project $project } '開発フォルダー'
 Assert-DeployFailure { Get-ProductionRoot (Join-Path $testRoot 'unknown') $project } 'フォルダーがありません'
@@ -268,9 +277,8 @@ $null = Write-RemoteSession $stale.Root running 360
 Assert-DeployFailure { Invoke-Fixture $stale $zip } '状態不明 / PC OTHER-PC'
 
 $late = New-DeployFixture 'late'
-$console.OnConfirm = { $null = Write-RemoteSession $late.Root running }
+$console.AfterIdleCheck = { $null = Write-RemoteSession $late.Root running }
 Assert-DeployFailure { Invoke-Fixture $late $zip } 'OTHER-PC'
-$console.OnConfirm = $null
 Assert-Deploy (![IO.File]::Exists((Join-Path $late.Work 'recovery.json'))) 'Late conflict allowed backups or copy'
 
 $during = New-DeployFixture 'during'
@@ -284,9 +292,8 @@ Assert-Deploy (([IO.File]::ReadAllText((Join-Path $during.Root 'defaults/manual.
 Assert-Deploy (@(Get-SharedSessions $during.Root | Where-Object Hostname -eq 'OTHER-PC').Count -eq 1) 'Rollback removed the other session'
 
 $changed = New-DeployFixture 'changed'
-$console.OnConfirm = { Write-FixtureFile $changed.Root 'TimeTable.exe' 'unrelated change' }
+$console.AfterIdleCheck = { Write-FixtureFile $changed.Root 'TimeTable.exe' 'unrelated change' }
 Assert-DeployFailure { Invoke-Fixture $changed $zip } '比較後に配布先の内容が変わりました'
-$console.OnConfirm = $null
 $inUse = New-DeployFixture 'in-use'
 $handle = [IO.File]::Open((Join-Path $inUse.Root 'TimeTable.exe'), 'Open', 'Read', 'Read')
 try {

@@ -13,5 +13,5 @@ exit /b %ERRORLEVEL%
 :saved
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\deploy-production.ps1" -SavedZip %*
 set "DEPLOY_EXIT=%ERRORLEVEL%"
-pause
+if not "%DEPLOY_EXIT%"=="0" pause
 exit /b %DEPLOY_EXIT%

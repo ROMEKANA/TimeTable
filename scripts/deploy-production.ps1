@@ -35,8 +35,8 @@ function Confirm-DeploymentVersion([version]$version, [version]$installed) {
     return [Windows.Forms.MessageBox]::Show($message, 'TimeTable バージョン確認', 'YesNo', 'Warning', 'Button2') -eq 'Yes'
 }
 
-function Invoke-ProductionDeployment([string]$root, [string]$projectRoot, [string]$work, [string]$zipPath, [switch]$DryRun, [hashtable]$state) {
-    $rootStamp = Get-DeploymentRootStamp $root
+function Invoke-ProductionDeployment([string]$root, [string]$projectRoot, [string]$work, [string]$zipPath, [string]$rootStamp, [switch]$DryRun, [hashtable]$state) {
+    if ((Get-DeploymentRootStamp $root) -cne $rootStamp) { throw '開始時から配布先フォルダーが変わりました。' }
     if ([IO.Path]::GetFileName($zipPath) -notmatch '^TimeTable-v([0-9]+\.[0-9]+\.[0-9]+)-win64\.zip$') {
         throw "配布ZIP名が不正です。 $zipPath"
     }
@@ -92,13 +92,7 @@ function Invoke-ProductionDeployment([string]$root, [string]$projectRoot, [strin
         Write-Host 'バージョン確認で中止しました。更新0件。'
         return
     }
-    Write-Host '塾側と開発PCで、本番フォルダーを使用するTimeTableとTimeTableUpdaterを閉じ、Google Driveの先行同期が完了したことを確認してください。'
-    Write-Host 'Google Driveの同期には遅れがあり、表示から別PCの終了は確定できません。作業中はアプリを起動しないでください。'
-    if ((Read-Host '確認できたら DEPLOY と入力してください（Enterで中止）') -cne 'DEPLOY') {
-        Write-Host 'キャンセルしました。更新0件。'
-        return
-    }
-
+    # 入力待ちを挟まず、ロックを取る直前に配布先・ZIP・稼働状態を照合する。
     $null = Get-ProductionRoot $root $projectRoot
     if ((Get-DeploymentRootStamp $root) -cne $rootStamp -or (Get-PackageHash $zipPath) -ne $package.Hash) {
         throw '確認後に配布先フォルダーまたはZIPが変わりました。'
@@ -143,6 +137,11 @@ try {
     if (!$PackageOnly) {
         if (!$settings.productionPath) { throw "設定ファイル $SettingsPath に productionPath を指定してください。設定例はREADME.mdの「本番パスの初期設定」にあります。" }
         $production = Get-ProductionRoot $settings.productionPath $projectRoot
+        $productionStamp = Get-DeploymentRootStamp $production
+        Write-Host "配布先  $production"
+        if (!$DryRun) {
+            Write-Host '通常の更新は安全確認後に自動反映します。両方のPCで先行同期を完了させ、作業中は本番アプリを起動しないでください。'
+        }
         try { Assert-ProductionIdle $production }
         catch { Write-Warning "現在の本番状態です。ローカルのZIP作成は続行できます。`n$($_.Exception.Message)" }
     }
@@ -173,7 +172,7 @@ try {
         $buildLock.Dispose()
         $buildLock = $null
     }
-    if (!$PackageOnly) { Invoke-ProductionDeployment $production $projectRoot $work $zip -DryRun:$DryRun -state $state }
+    if (!$PackageOnly) { Invoke-ProductionDeployment $production $projectRoot $work $zip -rootStamp $productionStamp -DryRun:$DryRun -state $state }
     if ($DryRun -and !$SavedZip) { Write-Host 'ドライラン用の一時ZIPは作業終了時に片付けます。' }
 } catch {
     Write-Host "`n処理失敗  $($_.Exception.Message)" -ForegroundColor Red
