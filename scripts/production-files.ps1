@@ -1,12 +1,24 @@
 ﻿# 本番フォルダーの既存ファイルを検査し、ハッシュが異なる配布物だけを置き換える。
-function Get-DeploymentItem([string]$path) {
+# Windowsに登録されたフォルダーマウントかどうかを、読み取り専用の照会で確認する。
+function Get-DeploymentMountVolume([string]$path) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $mountvol = Join-Path $env:SystemRoot 'System32/mountvol.exe'
+    $volume = (& $mountvol ($path.TrimEnd('\') + '\') /L 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0 -and $volume -match '^\\\\\?\\Volume\{[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}\\$') {
+        return $volume
+    }
+}
+
+function Get-DeploymentItem([string]$path, [switch]$AllowVolumeMount) {
     try {
         $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
     } catch [Management.Automation.ItemNotFoundException] {
         return
     }
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw "リンクまたは再解析ポイントを配布に使用できません。実体のあるフォルダーを指定してください。 $path"
+        if (!$AllowVolumeMount -or !$item.PSIsContainer -or !(Get-DeploymentMountVolume $path)) {
+            throw "配布先に通常のリンクまたは確認できない再解析ポイントがあります。 $path"
+        }
     }
     return $item
 }
@@ -28,7 +40,8 @@ function Get-ProductionRoot([string]$path, [string]$projectRoot) {
     }
     if ($root -match '^[a-z]:$') { throw 'ドライブ直下には配布できません。' }
     for ($parent = [IO.DirectoryInfo]::new($root); $null -ne $parent.Parent; $parent = $parent.Parent) {
-        $folder = Get-DeploymentItem $parent.FullName
+        # Google Driveなどのフォルダーマウントは、配布先の親にある場合だけ許可する。
+        $folder = Get-DeploymentItem $parent.FullName -AllowVolumeMount:($parent.FullName -ne $root)
         if (!$folder -or !$folder.PSIsContainer) { throw "配布先フォルダーがありません。 $($parent.FullName)" }
         foreach ($marker in @('.git', 'CMakeLists.txt', 'CMakeCache.txt', 'build.ninja')) {
             if (Test-Path -LiteralPath (Join-Path $parent.FullName $marker)) { throw "開発用フォルダーには配布できません。 $($parent.FullName)" }

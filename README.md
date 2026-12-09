@@ -190,7 +190,7 @@ $env:PATH='C:\Qt\Tools\mingw1310_64\bin;C:\Qt\6.11.0\mingw_64\bin;' + $env:PATH
 }
 ```
 
-`local/` はGit管理外です。開発・ビルド先、リンク経由のフォルダー、端末設定フォルダーは配布先に指定できません。Driveの表示方法によってリンクや再解析ポイントとして扱われる場合や、ファイル置換を利用できない場合は、開発PCにミラーリングした実フォルダーを指定してください。
+`local/` はGit管理外です。Google Driveをドライブ文字に割り当てている場合も、Windowsに登録したフォルダーへマウントしている場合も、その下にある実際のTimeTableフォルダーを指定できます。`.shortcut-targets-by-id` を含む場合も、実際にアプリが置かれているフォルダーのパスを指定してください。通常のフォルダーリンク、開発・ビルド先、端末設定フォルダーは使用できません。Drive上でファイル置換が利用できない場合は、開発PCにミラーリングした実フォルダーを指定してください。
 
 ローカルビルドにはGit、Windows PowerShell、Qt、Qt PDF、64ビットMinGW、CMake、Ninjaを使います。Qtのインストール先が `C:/Qt` と異なる場合は、同じJSONに `qtInstallRoot` を追加します。Qt・MinGW・qpdfのバージョンは `release-config.json` で確認できます。qpdfの公式MinGW版ZIPは初回にだけ取得し、SHA256を照合して `local/` に保存します。取得済みの公式ZIPを使う場合は、`qpdfArchive` にその絶対パスを指定します。
 

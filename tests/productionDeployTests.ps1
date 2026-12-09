@@ -159,6 +159,29 @@ try {
     if ($createdLink) { [IO.Directory]::Delete($link, $false) }
     else { Remove-Item Function:Get-Item }
 }
+
+# Google Driveのような登録済みマウントは、配布先より上にある場合だけ受け入れる。
+$mockMount = [IO.Path]::GetDirectoryName($preview.Root)
+$mockMountVolume = '\\?\Volume{01234567-1234-1234-1234-0123456789ab}\'
+$realMountLookup = ${function:Get-DeploymentMountVolume}
+function Get-DeploymentMountVolume([string]$path) {
+    if ($path -eq $mockMount) { return $mockMountVolume }
+    & $realMountLookup $path
+}
+function Get-Item {
+    param([string]$LiteralPath, [switch]$Force, [string]$ErrorAction)
+    if ($LiteralPath -eq $mockMount) { return @{ Attributes = [IO.FileAttributes]::ReparsePoint; PSIsContainer = $true } }
+    Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force:$Force -ErrorAction $ErrorAction
+}
+try {
+    Assert-Deploy ((Get-ProductionRoot $preview.Root $project) -eq $preview.Root) 'Install folder under a volume mount was rejected'
+    Assert-DeployFailure { Get-ProductionRoot $mockMount $project } '再解析ポイント'
+    Assert-DeployFailure { Get-DeploymentItem $mockMount } '再解析ポイント'
+} finally {
+    Remove-Item Function:Get-Item
+    ${function:Get-DeploymentMountVolume} = $realMountLookup
+}
+
 foreach ($extra in @('../escape.dll', 'platforms/con.dll', 'a.dll:stream', 'data/custom.dll', 'salaryPDF/pay.dll', 'config.json',
     'Qt6Core.dll/alias.dll', 'PLATFORMS/other.dll')) {
     $badZip = New-TestZip (Join-Path $testRoot ([Guid]::NewGuid().ToString('N'))) '0.3.48' $extra
