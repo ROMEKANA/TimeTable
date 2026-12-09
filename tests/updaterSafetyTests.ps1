@@ -1,86 +1,196 @@
 ﻿$ErrorActionPreference = 'Stop'
-$sourcePath = Join-Path $PSScriptRoot '../updaterMain.cpp'
-$source = [IO.File]::ReadAllText($sourcePath)
-$script = [regex]::Match($source, '(?s)R"PS\((.*?)\)PS"').Groups[1].Value
-if (!$script) { throw 'Updater script not found' }
-$script = $script.Replace('%1', "'test.zip'").Replace('%2', "'test-install'").Replace('%3', '12345')
-$parseErrors = $null
-$tokens = $null
-$ast = [Management.Automation.Language.Parser]::ParseInput($script, [ref]$tokens, [ref]$parseErrors)
-if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-if ($script.Contains('Stop-Process')) { throw 'Forced termination must not be used' }
-$functions = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)
-foreach ($definition in $functions) {
-    # 関数定義だけを取り込む。プロセス終了・更新・アプリ起動の本体は実行しない。
-    . ([scriptblock]::Create($definition.Extent.Text))
-}
+. (Join-Path $PSScriptRoot '../scripts/install-update.ps1')
 
-$buildRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../build'))
-$testRoot = Join-Path $buildRoot ('updater-safety-' + [Guid]::NewGuid().ToString('N'))
-if (!$testRoot.StartsWith($buildRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Test path must stay under build'
-}
-New-Item -ItemType Directory -Path $testRoot | Out-Null
-$checks = 0
+$testParent = [IO.Path]::GetTempPath().TrimEnd('\')
+$testRoot = Join-Path $testParent ('tu-' + [Guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($testRoot) | Out-Null
+$checks = @{ Count = 0 }
 
-# 条件を検証し、違いがあれば試験用ファイルを残して停止する。
-function Assert-Condition([bool]$condition, [string]$message) {
+function Assert-Update([bool]$condition, [string]$message) {
     if (!$condition) { throw $message }
-    $script:checks++
+    $checks.Count++
 }
 
-# 試験用の配布物とインストール先を独立したフォルダーに作る。
-function Initialize-Fixture([string]$name) {
-    $script:work = Join-Path $testRoot $name
-    $script:extract = Join-Path $work 'extract'
-    $script:install = Join-Path $work 'install'
-    foreach ($file in @('TimeTable.exe', 'TimeTableUpdater.exe', 'Qt6Core.dll', 'Qt6Widgets.dll', 'platforms/qwindows.dll', 'data/master.json', 'data/custom.exe', 'schedules/week.schedule', 'backups/original.json', 'custom.pdf')) {
-        foreach ($directory in @($extract, $install)) {
-            $path = Join-Path $directory $file
-            New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
-            [IO.File]::WriteAllText($path, $(if ($directory -eq $extract) { 'new' } else { 'old' }))
+function Assert-UpdateFailure([scriptblock]$action, [string]$expected) {
+    $failure = ''
+    try { & $action } catch { $failure = $_.Exception.Message }
+    Assert-Update ($failure.Contains($expected)) "Expected [$expected], got [$failure]"
+}
+
+function Write-TestFile([string]$path, [string]$data) {
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path)) | Out-Null
+    [IO.File]::WriteAllText($path, $data)
+}
+
+# C++と同じ入力で、時刻、形式とファイル名による判定を照合する。
+foreach ($case in ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'sharedStatusCases.json')) | ConvertFrom-Json)) {
+    $root = Join-Path $testRoot $case.name
+    $id = [Guid]::NewGuid().ToString()
+    $now = [datetime]::UtcNow
+    $data = @{ schemaVersion = 1; status = 'running'; hostname = 'OTHER-PC'; pid = $PID; version = '0.3.50'; sessionId = $id
+        startedAt = $now.AddMinutes(-15).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+        lastHeartbeat = $now.AddSeconds(-$case.ageSeconds).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'") }
+    if ($case.PSObject.Properties['fields']) {
+        foreach ($property in $case.fields.PSObject.Properties) { $data[$property.Name] = $property.Value }
+    }
+    $name = if ($case.PSObject.Properties['rename']) { $case.rename } else { "$($data.status)-$id.json" }
+    $contents = if ($case.PSObject.Properties['contents']) { $case.contents } else { $data | ConvertTo-Json -Compress }
+    Write-TestFile (Join-Path $root ".timetable-status/$name") $contents
+    $records = @(Get-SharedSessions $root)
+    Assert-Update ($records.Count -eq 1 -and $records[0].Active -eq $case.active) "Shared status fixture failed: $($case.name)"
+}
+
+# 別実行空間でのハートビートと、異なる更新方式の相互排他を確認する。
+$heartbeatRoot = Join-Path $testRoot 'heartbeat'
+[IO.Directory]::CreateDirectory($heartbeatRoot) | Out-Null
+$sessionHeartbeatMs = 150
+$sessionRetryMs = 100
+$lease = Start-UpdateSession $heartbeatRoot 'direct' '0.3.50' '0.3.51' 'fixture'
+try {
+    $first = $lease.Shared.LastRecord
+    Assert-UpdateFailure { Start-UpdateSession $heartbeatRoot 'updater' '0.3.50' '0.3.51' 'fixture' } '更新ロック'
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($lease.Shared.LastRecord -ceq $first -and !$lease.Shared.Error -and $watch.Elapsed.TotalSeconds -lt 10) {
+        Start-Sleep -Milliseconds 50
+    }
+    Assert-Update ($lease.Shared.LastRecord -cne $first) "Update heartbeat did not change: $($lease.Shared.Error)"
+    $active = @(Get-SharedSessions $heartbeatRoot)
+    Assert-Update ($active.Count -eq 1 -and $active[0].Active) 'Update heartbeat was invalid'
+    $reader = [IO.File]::Open($lease.Path, 'Open', 'Read', 'ReadWrite')
+    try {
+        $watch.Restart()
+        while (!$lease.Shared.Error -and $watch.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 50 }
+        Assert-Update ([bool]$lease.Shared.Error) 'Persistent heartbeat failure was not reported'
+    } finally { $reader.Dispose() }
+} finally { Stop-UpdateSession $lease }
+Assert-Update (!@(Get-SharedSessions $heartbeatRoot).Count -and ![IO.File]::Exists($lease.LockPath)) 'Update state survived release'
+$sessionHeartbeatMs = 30000
+$sessionRetryMs = 5000
+
+# プロセスの終了待ちと再起動を模擬し、配布・検証・復旧は通常の処理で行う。
+$originalWait = (Get-Command Wait-UpdateProcess).ScriptBlock
+$originalWrite = (Get-Command Set-DeploymentFile).ScriptBlock
+$fixture = @{}
+function Get-ProductionProcesses([string]$root) {
+    if ($fixture.Root -eq $root) {
+        foreach ($process in @($fixture.App, $fixture.Parent)) {
+            if (!$process.HasExited) { $process }
         }
     }
 }
-
-Initialize-Fixture 'success'
-Install-VerifiedFiles
-Assert-Condition ((Get-Content -LiteralPath (Join-Path $install 'TimeTable.exe') -Raw) -eq 'new') 'Application was not updated'
-Assert-Condition ((Get-Content -LiteralPath (Join-Path $work 'original-app/TimeTable.exe') -Raw) -eq 'old') 'Original application backup missing'
-foreach ($name in @('data/master.json', 'data/custom.exe', 'schedules/week.schedule', 'backups/original.json', 'custom.pdf')) {
-    Assert-Condition ((Get-Content -LiteralPath (Join-Path $install $name) -Raw) -eq 'old') "User file overwritten: $name"
+function Start-Process([string]$FilePath, [string]$WorkingDirectory) {
+    Assert-Update ($FilePath -eq (Join-Path $fixture.Root 'TimeTable.exe')) 'Restart path was wrong'
+    Assert-ProductionIdle $WorkingDirectory
+    $fixture.Restarted = $true
 }
-
-Initialize-Fixture 'missing-required'
-Remove-Item -LiteralPath (Join-Path $extract 'TimeTable.exe')
-$failed = $false
-try { Install-VerifiedFiles } catch { $failed = $true }
-Assert-Condition $failed 'Missing executable was accepted'
-Assert-Condition ((Get-Content -LiteralPath (Join-Path $install 'Qt6Core.dll') -Raw) -eq 'old') 'Files changed before package validation'
-
-Initialize-Fixture 'rollback'
-$script:injectFailure = $true
-# 更新の途中だけ書込失敗を注入し、通常のファイル操作で復旧を確認する。
-function Copy-Item {
-    [CmdletBinding()]
-    param([string]$LiteralPath, [string]$Destination, [switch]$Force)
-    if ($script:injectFailure -and $LiteralPath -eq (Join-Path $extract 'TimeTableUpdater.exe')) {
-        $script:injectFailure = $false
-        throw 'Injected write failure'
+function Wait-UpdateProcess($process, [int]$seconds, [string]$message, [scriptblock]$check) {
+    & $check
+    Assert-Update ([IO.File]::Exists((Join-Path $fixture.Work 'updater-ready')) -and
+        @(Get-SharedSessions $fixture.Root | Where-Object { $_.Active -and $_.Status -eq 'updating' }).Count -eq 1) 'Parent/close wait was not reserved'
+    if ($process.ProcessName -eq 'TimeTable') {
+        Assert-Update ($process.CloseRequests -eq 1) 'TimeTable was not asked to close normally'
+        if ($fixture.Cancel -and !$fixture.AppStatus) { & $originalWait $process 0 $message $check }
+        if ($fixture.Cancel) {
+            Write-TestFile $lease.CancelReply ''
+            & $check
+        }
+        [IO.File]::Delete((Join-Path $fixture.Root $sessionLockName))
+        if ($fixture.AppStatus) { [IO.File]::Delete($fixture.AppStatus) }
     }
-    Microsoft.PowerShell.Management\Copy-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force -ErrorAction Stop
+    $process.HasExited = $true
 }
-$failed = $false
-try { Install-VerifiedFiles } catch { $failed = $true }
-Assert-Condition $failed 'Injected failure was not detected'
-foreach ($name in @('TimeTable.exe', 'TimeTableUpdater.exe', 'Qt6Core.dll', 'Qt6Widgets.dll')) {
-    Assert-Condition ((Get-Content -LiteralPath (Join-Path $install $name) -Raw) -eq 'old') "Rollback failed: $name"
+function Set-DeploymentFile([string]$source, [string]$target, [string]$temporary, [string]$hash, [bool]$replace, [scriptblock]$beforeSwitch) {
+    if ($fixture.Fail -and $beforeSwitch -and $target.EndsWith('TimeTable.exe')) { throw 'Injected updater failure' }
+    if ($fixture.FailRollback -and !$beforeSwitch) { throw 'Injected updater rollback failure' }
+    & $originalWrite @PSBoundParameters
+}
+function Initialize-Update([string]$name, [switch]$Legacy, [switch]$Remote, [switch]$BadZip) {
+    $fixture.Clear()
+    $fixture.Root = Join-Path $testRoot "$name/app"
+    $fixture.Work = Join-Path $testRoot "$name/work"
+    $fixture.App = [pscustomobject]@{ Id = 123; HasExited = $false; ProcessName = 'TimeTable'; CloseRequests = 0 }
+    $fixture.App | Add-Member ScriptMethod CloseMainWindow { $this.CloseRequests++; return $true }
+    $fixture.Parent = [pscustomobject]@{ Id = 124; HasExited = $false; ProcessName = 'TimeTableUpdater' }
+    $fixture.AppStatus = $null
+    $fixture.Cancel = $false
+    $fixture.Restarted = $false
+    $fixture.Fail = $false
+    $fixture.FailRollback = $false
+    $fixture.Protected = @('data/master.json', 'schedules/week.schedule', 'backups/original.json', 'settings.ini', 'custom.pdf')
+    foreach ($file in (Get-RequiredInstalledFiles) + $fixture.Protected) { Write-TestFile (Join-Path $fixture.Root $file) 'old' }
+    $hostname = if ($Remote) { 'OTHER-PC' } else { $env:COMPUTERNAME }
+    Write-TestFile (Join-Path $fixture.Root $sessionLockName) ((@('123', 'TimeTable', $hostname, '') -join [char]10))
+    if (!$Legacy) {
+        $id = [Guid]::NewGuid().ToString()
+        $now = [datetime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")
+        $fixture.AppStatus = Join-Path $fixture.Root ".timetable-status/running-$id.json"
+        Write-TestFile $fixture.AppStatus (@{ schemaVersion = 1; status = 'running'; hostname = $hostname; pid = 123
+            version = '0.3.50'; sessionId = $id; startedAt = $now; lastHeartbeat = $now } | ConvertTo-Json)
+    }
+    [IO.Directory]::CreateDirectory($fixture.Work) | Out-Null
+    $fixture.Zip = Join-Path $fixture.Work 'update.zip'
+    $zip = [IO.Compression.ZipFile]::Open($fixture.Zip, 'Create')
+    try {
+        $names = Get-RequiredInstalledFiles
+        if ($BadZip) { $names += '.timetable-status/other.dll' }
+        foreach ($file in $names) {
+            $writer = [IO.StreamWriter]::new($zip.CreateEntry($file).Open())
+            try { $writer.Write('new') } finally { $writer.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+}
+function Invoke-TestUpdate {
+    Invoke-GitHubUpdate $fixture.Root $fixture.Zip $fixture.Parent.Id '0.3.50' '0.3.51' (Get-PackageHash $fixture.Zip)
 }
 
-# 実プロセスには触れず、終了待ちタイムアウトが中止になることを確認する。
-function Get-TimeTableProcess { return [pscustomobject]@{ Name = 'Fixture' } }
-$failed = $false
-try { Wait-TimeTableProcesses -Seconds 0 } catch { $failed = $true }
-Assert-Condition $failed 'Running application did not cancel update'
+foreach ($legacy in @($false, $true)) {
+    Initialize-Update "success-$legacy" -Legacy:$legacy
+    Invoke-TestUpdate
+    Assert-Update $fixture.Restarted 'Updater did not restart the application'
+    Assert-Update (([IO.File]::ReadAllText((Join-Path $fixture.Root 'TimeTable.exe'))) -eq 'new') 'Application was not updated'
+    foreach ($file in $fixture.Protected) {
+        Assert-Update (([IO.File]::ReadAllText((Join-Path $fixture.Root $file))) -eq 'old') "User file overwritten: $file"
+    }
+}
+Initialize-Update 'cancel'
+$fixture.Cancel = $true
+Assert-UpdateFailure { Invoke-TestUpdate } '終了がキャンセルされた'
+Assert-Update (!$fixture.Restarted -and [IO.File]::Exists($fixture.AppStatus)) 'Cancelled close removed the running record'
+Assert-Update (![IO.File]::Exists((Join-Path $fixture.Root $updateLockName))) 'Cancelled close retained update lock'
+Initialize-Update 'cancel-old' -Legacy
+$fixture.Cancel = $true
+Assert-UpdateFailure { Invoke-TestUpdate } 'TimeTableが終了しなかった'
+Assert-Update (![IO.File]::Exists((Join-Path $fixture.Root $updateLockName))) 'Legacy close timeout retained update lock'
 
-Write-Output "$checks updater checks passed. Fixtures: $testRoot"
+Initialize-Update 'remote' -Remote
+Assert-UpdateFailure { Invoke-TestUpdate } 'OTHER-PC'
+Assert-Update ($fixture.App.CloseRequests -eq 0) 'Remote session caused a local close request'
+
+Initialize-Update 'busy'
+$direct = Start-UpdateSession $fixture.Root 'direct' '0.3.50' '0.3.51' 'fixture'
+try { Assert-UpdateFailure { Invoke-TestUpdate } '更新ロック' }
+finally { Stop-UpdateSession $direct }
+
+Initialize-Update 'bad-zip' -BadZip
+Assert-UpdateFailure { Invoke-TestUpdate } 'Forbidden ZIP entry'
+Assert-Update ($fixture.App.CloseRequests -eq 0) 'Invalid ZIP caused a close request'
+
+Initialize-Update 'rollback'
+$fixture.Fail = $true
+Assert-UpdateFailure { Invoke-TestUpdate } '変更をロールバックしました'
+Assert-Update (![IO.File]::Exists((Join-Path $fixture.Root $updateLockName))) 'Verified rollback retained update lock'
+foreach ($file in Get-RequiredInstalledFiles) {
+    Assert-Update (([IO.File]::ReadAllText((Join-Path $fixture.Root $file))) -eq 'old') "Rollback failed: $file"
+}
+Initialize-Update 'retain'
+$fixture.Fail = $true
+$fixture.FailRollback = $true
+Assert-UpdateFailure { Invoke-TestUpdate } '自動復旧に失敗'
+Assert-Update ([IO.File]::Exists((Join-Path $fixture.Root $updateLockName)) -and @(Get-SharedSessions $fixture.Root).Count -eq 1) 'Failed rollback lost the reservation'
+Assert-Update ([IO.File]::Exists((Join-Path $fixture.Work 'recovery.json')) -and !$fixture.Restarted) 'Failed rollback lost recovery information or restarted'
+
+Write-Output "$($checks.Count) updater checks passed."
+if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($testRoot)) -eq $testParent -and
+    [IO.Path]::GetFileName($testRoot) -match '^tu-[0-9a-f]{32}$') {
+    [IO.Directory]::Delete($testRoot, $true)
+}

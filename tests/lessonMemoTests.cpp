@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "sharedSession.h"
 
 #include <QAction>
 #include <QAbstractButton>
@@ -9,6 +10,7 @@
 #include <QDirIterator>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -39,6 +41,7 @@
 #include <QTextEdit>
 #include <QTimer>
 #include <QUrl>
+#include <QUuid>
 #include <QWheelEvent>
 
 #include <cstdio>
@@ -842,6 +845,141 @@ void exerciseStudentListPrint(const QString &base, const QString &weekPath)
     widget<QPushButton>(empty, "studentListPrintButton").click();
 }
 
+QJsonObject sessionFixture(int ageSeconds = 0)
+{
+    const auto now = QDateTime::currentDateTimeUtc();
+    return {{"schemaVersion", 1}, {"status", "running"}, {"version", "0.3.50"}, {"hostname", "OTHER-PC"},
+            {"pid", QCoreApplication::applicationPid()}, {"sessionId", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+            {"startedAt", now.addSecs(-900).toString(Qt::ISODate)}, {"lastHeartbeat", now.addSecs(-ageSeconds).toString(Qt::ISODateWithMs)}};
+}
+
+QString fixtureSessionPath(const QString &base, const QJsonObject &record)
+{
+    return base + "/.timetable-status/" + record.value("status").toString() + '-' +
+        record.value("sessionId").toString() + ".json";
+}
+
+void exerciseSharedSession(const QString &base, const QString &weekPath)
+{
+    QTimer unexpectedDialog;
+    QObject::connect(&unexpectedDialog, &QTimer::timeout, [] {
+        if (const auto *modal = QApplication::activeModalWidget())
+            check(false, qPrintable("unexpected session-test dialog: " + modal->windowTitle()));
+    });
+    unexpectedDialog.start(2000);
+    const auto cases = QJsonDocument::fromJson(read(":/fixtures/sharedStatusCases.json")).array();
+    check(!cases.isEmpty(), "shared status fixtures are present");
+    for (const auto &value : cases)
+    {
+        const auto test = value.toObject();
+        const QString root = base + "/status-cases/" + test.value("name").toString();
+        auto record = sessionFixture(test.value("ageSeconds").toInt());
+        const auto fields = test.value("fields").toObject();
+        for (auto field = fields.constBegin(); field != fields.constEnd(); ++field) record.insert(field.key(), field.value());
+        const QString path = test.contains("rename") ? root + "/.timetable-status/" + test.value("rename").toString() :
+                                                       fixtureSessionPath(root, record);
+        const QByteArray bytes = test.contains("contents") ? test.value("contents").toString().toUtf8() :
+                                                              QJsonDocument(record).toJson();
+        put(path, bytes);
+        const auto found = SharedSession::inspect(root);
+        check(found.size() == 1 && found[0].active == test.value("active").toBool(), qPrintable(test.value("name").toString()));
+        SharedSession::Running rejected(root);
+        QList<SharedSession::Record> blockers;
+        QString error;
+        check(!rejected.start(&blockers, &error) && blockers.size() == 1 && read(path) == bytes, "fixture prevents startup without altering state");
+    }
+
+    const QString recovery = base + "/recovery";
+    auto stale = sessionFixture(360);
+    const auto stalePath = fixtureSessionPath(recovery, stale);
+    put(stalePath, QJsonDocument(stale).toJson());
+    auto confirmed = SharedSession::inspect(recovery);
+    check(confirmed.size() == 1 && confirmed[0].recoverable, "remote PID is not checked locally");
+    stale["lastHeartbeat"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    put(stalePath, QJsonDocument(stale).toJson());
+    check(!SharedSession::clearAfterConfirmation(recovery, confirmed) && QFile::exists(stalePath), "refreshed heartbeat cannot be released");
+    stale["lastHeartbeat"] = QDateTime::currentDateTimeUtc().addSecs(-360).toString(Qt::ISODate);
+    put(stalePath, QJsonDocument(stale).toJson());
+    confirmed = SharedSession::inspect(recovery);
+    check(SharedSession::clearAfterConfirmation(recovery, confirmed) && SharedSession::inspect(recovery).isEmpty(), "confirmed old session is released");
+
+    const QString broken = base + "/broken/.timetable-status";
+    put(broken, "not a directory");
+    QList<SharedSession::Record> blockers;
+    QString error;
+    SharedSession::Running badFolder(base + "/broken");
+    check(!badFolder.start(&blockers, &error) && read(broken) == "not a directory", "inaccessible status directory prevents startup");
+
+    QCoreApplication::setApplicationVersion("0.3.50");
+    SharedSession::Running session(base), duplicate(base), independent(recovery);
+    check(session.start(&blockers, &error), qPrintable("initial start: " + error));
+    check(!duplicate.start(&blockers, &error), "second startup in the same folder is blocked");
+    check(QProcess::execute(QCoreApplication::applicationFilePath(), {"--shared-session-probe"}) == 1,
+          "another process in the same folder is blocked");
+    check(independent.start(&blockers, &error) && independent.finish(), "different folders can run together");
+    const auto records = SharedSession::inspect(base, {}, true);
+    check(records.size() == 1 && records[0].active, "first start publishes an active record");
+    const auto ownPath = records[0].path;
+    const auto initial = read(ownPath);
+
+    // 保存確認をキャンセルしても、メインウィンドウと起動記録を引き続き保持する。
+    MainWindow window(weekPath, nullptr, base + "/local");
+    QObject::connect(&window, &MainWindow::closeCancelled, &window, [&session] { session.notifyCloseCancelled(); });
+    window.show();
+#ifdef Q_OS_WIN
+    auto request = sessionFixture();
+    request["status"] = "updating";
+    request["updateMethod"] = "updater";
+    request["targetVersion"] = "0.3.51";
+    request["hostname"] = records[0].fields.value("hostname");
+    request["closingSessionId"] = records[0].fields.value("sessionId");
+    const auto requestPath = fixtureSessionPath(base, request);
+    put(requestPath, QJsonDocument(request).toJson());
+#endif
+    widget<QLineEdit>(window, "studentNameInput").setText("編集中");
+    answerDialog(QMessageBox::Cancel);
+    check(!window.close() && read(ownPath) == initial, "cancel keeps the running record");
+#ifdef Q_OS_WIN
+    const auto reply = base + "/.timetable-status/cancel-" + request.value("sessionId").toString() + ".ack";
+    check(QFile::exists(reply) && QFile::remove(reply) && QFile::remove(requestPath), "cancel notifies the updater waiting for this session");
+#endif
+
+    const auto remote = sessionFixture();
+    const auto remotePath = fixtureSessionPath(base, remote);
+    const auto remoteBytes = QJsonDocument(remote).toJson();
+    put(remotePath, remoteBytes);
+    QEventLoop loop;
+    int warnings = 0;
+    session.monitor([&](const QString &message, const QList<SharedSession::Record> &conflicts) {
+        check(message.isEmpty() && conflicts.size() == 1 && conflicts[0].path == remotePath, "running monitor reports the other session");
+        warnings++;
+        loop.quit();
+    });
+    QTimer::singleShot(SharedSession::HeartbeatMs + 5000, &loop, &QEventLoop::quit);
+    loop.exec();
+    check(warnings == 1 && read(ownPath) != initial, "timer writes heartbeat and warns about concurrent sessions");
+
+    // 同じパスの内容が変わったときは責任範囲が不明なので、上書きせず次回の更新に備える。
+    const auto lastGood = read(ownPath);
+    put(ownPath, remoteBytes);
+    check(!session.heartbeat(&error) && read(ownPath) == remoteBytes, "failed heartbeat leaves a changed file untouched");
+    put(ownPath, lastGood);
+    check(session.heartbeat(&error), "heartbeat can retry after the error clears");
+    QTimer discardEdits;
+    QObject::connect(&discardEdits, &QTimer::timeout, [] {
+        auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        check((dialog->windowTitle() == "生徒データの変更" || dialog->windowTitle() == "時間割の保存") &&
+              dialog->button(QMessageBox::No), "expected student or schedule discard confirmation");
+        dialog->button(QMessageBox::No)->click();
+    });
+    discardEdits.start(20);
+    check(window.close(), "window closes normally after discard confirmation");
+    discardEdits.stop();
+    check(session.finish() && !QFile::exists(ownPath) && read(remotePath) == remoteBytes, "normal exit removes only its own session");
+    check(QFile::remove(remotePath) && session.start(&blockers, &error) && session.finish(), "normal exit allows another start");
+}
+
 int runIsolated(const QStringList &arguments)
 {
     const QString base = QCoreApplication::applicationDirPath();
@@ -863,6 +1001,11 @@ int runIsolated(const QStringList &arguments)
     put(weekPath, oldSchedule("2026-09-07"));
     put(nextWeekPath, oldSchedule("2026-09-14"));
 
+    if (arguments.contains("--shared-session"))
+    {
+        exerciseSharedSession(base, weekPath);
+        return 0;
+    }
     if (arguments.contains("--tab-navigation"))
     {
         exerciseTabNavigation(base, weekPath);
@@ -918,6 +1061,14 @@ int main(int argc, char **argv)
     QApplication application(argc, argv);
     QStringList arguments = application.arguments();
     arguments.removeFirst();
+    if (arguments.contains("--shared-session-probe"))
+    {
+        QCoreApplication::setApplicationVersion("0.3.50");
+        SharedSession::Running session(QCoreApplication::applicationDirPath());
+        QList<SharedSession::Record> blockers;
+        QString error;
+        return session.start(&blockers, &error) ? 0 : 1;
+    }
     if (arguments.contains("--isolated"))
         return runIsolated(arguments);
 

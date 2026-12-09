@@ -91,3 +91,6 @@ releases/
 # Runtime backups and locks
 /backups/
 *.lock
+.timetable-status/
+.timetable.lock.rmlock
+.timetable-deploy-*.tmp

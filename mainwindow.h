@@ -160,6 +160,9 @@ public:
     explicit MainWindow(const QString &startupScheduleFilePath, QWidget *parent = nullptr, const QString &localDataRoot = {});
     ~MainWindow() override; // UIリソースを解放する
 
+signals:
+    void closeCancelled(); // 保存確認などでウィンドウを閉じられなかったことを通知する
+
 private:
     Ui::MainWindow *ui;
     LocalData localData;

@@ -22,7 +22,7 @@ if ((Test-Path -LiteralPath $zipPath) -or (Test-Path -LiteralPath "$zipPath.sha2
 }
 $stage = Join-Path $projectRoot ('build/release-stage-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
-# 過去のDLLや利用者データを引き継がないよう、毎回別の空フォルダーを使う。
+# 過去のDLL・利用者データ・起動更新の記録を引き継がず、指定した配布物だけを入れる。
 
 foreach ($name in @('TimeTable.exe', 'TimeTableUpdater.exe', 'TimeTable_ja_JP.qm')) {
     Copy-Item -LiteralPath (Join-Path $buildRoot $name) -Destination $stage

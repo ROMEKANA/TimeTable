@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'release-package.ps1')
 . (Join-Path $PSScriptRoot 'production-files.ps1')
+. (Join-Path $PSScriptRoot 'shared-status.ps1')
 . (Join-Path $PSScriptRoot 'local-release.ps1')
 
 function Select-SavedZip([string]$releases) {
@@ -35,6 +36,7 @@ function Confirm-DeploymentVersion([version]$version, [version]$installed) {
 }
 
 function Invoke-ProductionDeployment([string]$root, [string]$projectRoot, [string]$work, [string]$zipPath, [switch]$DryRun, [hashtable]$state) {
+    $rootStamp = Get-DeploymentRootStamp $root
     if ([IO.Path]::GetFileName($zipPath) -notmatch '^TimeTable-v([0-9]+\.[0-9]+\.[0-9]+)-win64\.zip$') {
         throw "配布ZIP名が不正です。 $zipPath"
     }
@@ -68,7 +70,13 @@ function Invoke-ProductionDeployment([string]$root, [string]$projectRoot, [strin
     foreach ($item in $overwrite) { Write-Host "  $($item.Path)" }
     Write-Host "変更なし $skip 件"
     if ($installed -and $version -lt $installed) { Write-Warning 'ダウングレードです。現行の利用者データを旧版で読み込めるか確認してください。' }
+    if ($version -lt [version]'0.3.50') {
+        Write-Warning 'この旧版は共有起動状態とハートビートに対応していません。別PCで使用する前に終了と同期を確認してください。'
+    }
     if ($DryRun) {
+        try { Assert-ProductionIdle $root }
+        catch { Write-Warning "現在は配布できません。`n$($_.Exception.Message)" }
+        Write-Host 'Google Driveの同期には遅れがあり、表示から別PCの終了は確定できません。'
         Write-Host 'ドライラン完了。配布先への書き込み、置換、更新ロックの作成は0件です。'
         return
     }
@@ -76,18 +84,36 @@ function Invoke-ProductionDeployment([string]$root, [string]$projectRoot, [strin
         Write-Host "書き込み不要。更新0件 / スキップ $skip 件。"
         return
     }
+    try { Assert-ProductionIdle $root }
+    catch {
+        throw "本番への反映を中止しました。稼働・更新状態を確認し、終了と同期の後に保存済みZIPで再配布できます。`n$zipPath`n$($_.Exception.Message)"
+    }
     if (!(Confirm-DeploymentVersion $version $installed)) {
         Write-Host 'バージョン確認で中止しました。更新0件。'
         return
     }
     Write-Host '塾側と開発PCで、本番フォルダーを使用するTimeTableとTimeTableUpdaterを閉じ、Google Driveの先行同期が完了したことを確認してください。'
-    Write-Host '遠隔PCのプロセスと同期状態はこのスクリプトから確認できません。作業中はアプリを起動しないでください。'
+    Write-Host 'Google Driveの同期には遅れがあり、表示から別PCの終了は確定できません。作業中はアプリを起動しないでください。'
     if ((Read-Host '確認できたら DEPLOY と入力してください（Enterで中止）') -cne 'DEPLOY') {
         Write-Host 'キャンセルしました。更新0件。'
         return
     }
 
-    Invoke-DeploymentChanges $root $projectRoot $work $plan $state
+    $null = Get-ProductionRoot $root $projectRoot
+    if ((Get-DeploymentRootStamp $root) -cne $rootStamp -or (Get-PackageHash $zipPath) -ne $package.Hash) {
+        throw '確認後に配布先フォルダーまたはZIPが変わりました。'
+    }
+    Assert-ProductionIdle $root
+    $lease = Start-UpdateSession $root 'direct' (Get-ReleaseVersion $projectRoot) $version.ToString() ([IO.Path]::GetFileName($work))
+    try {
+        Invoke-DeploymentChanges $root $projectRoot $work $plan $state $lease $rootStamp
+    } finally {
+        try { Stop-UpdateSession $lease -Preserve:$state.KeepWork }
+        catch {
+            $state.KeepWork = $true
+            throw "更新状態の解除を確認できません。配布先 $root / 復旧情報 $work / $($_.Exception.Message)"
+        }
+    }
     Write-Host "書き込み・SHA256検証成功。更新 $($add.Count + $overwrite.Count) 件 / スキップ $skip 件。"
     Write-Host '開発PCでの反映が完了しました。Google Driveの同期完了を両方のPCで確認後、塾側でTimeTableを起動してください。'
 }
@@ -117,6 +143,8 @@ try {
     if (!$PackageOnly) {
         if (!$settings.productionPath) { throw "設定ファイル $SettingsPath に productionPath を指定してください。設定例はREADME.mdの「本番パスの初期設定」にあります。" }
         $production = Get-ProductionRoot $settings.productionPath $projectRoot
+        try { Assert-ProductionIdle $production }
+        catch { Write-Warning "現在の本番状態です。ローカルのZIP作成は続行できます。`n$($_.Exception.Message)" }
     }
     if ($SavedZip) {
         if (!$ZipPath) { $ZipPath = Select-SavedZip $releases }

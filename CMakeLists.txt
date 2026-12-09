@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.3.49 LANGUAGES CXX)
+project(TimeTable VERSION 0.3.50 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,7 +46,7 @@ set(TIMETABLE_WINDOW_SOURCES
     undo.cpp
 )
 
-qt_add_executable(TimeTable WIN32 MACOSX_BUNDLE main.cpp ${TIMETABLE_WINDOW_SOURCES})
+qt_add_executable(TimeTable WIN32 MACOSX_BUNDLE main.cpp sharedSession.cpp ${TIMETABLE_WINDOW_SOURCES})
 target_compile_definitions(TimeTable PRIVATE TIMETABLE_VERSION="${PROJECT_VERSION}")
 
 qt_add_translations(
@@ -73,6 +73,19 @@ endif()
 qt_add_executable(TimeTableUpdater
     WIN32
     updaterMain.cpp
+    sharedSession.cpp
+    dataIntegrity.cpp
+)
+
+# Updaterは置き換え対象のフォルダーにスクリプトを追加せず、直接配布と同じ処理を使う。
+qt_add_resources(TimeTableUpdater "update_scripts"
+    PREFIX "/update"
+    BASE "scripts"
+    FILES
+        scripts/install-update.ps1
+        scripts/production-files.ps1
+        scripts/shared-status.ps1
+        scripts/release-package.ps1
 )
 
 target_compile_definitions(TimeTableUpdater
@@ -148,9 +161,10 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME student-schedule COMMAND StudentScheduleTests)
 
     # 一時フォルダーのデータを使い、時間割と生徒タブのメモ操作を検証する。
-    qt_add_executable(LessonMemoTests tests/lessonMemoTests.cpp ${TIMETABLE_WINDOW_SOURCES})
+    qt_add_executable(LessonMemoTests tests/lessonMemoTests.cpp sharedSession.cpp ${TIMETABLE_WINDOW_SOURCES})
     target_include_directories(LessonMemoTests PRIVATE ".")
     target_link_libraries(LessonMemoTests PRIVATE Qt::Widgets Qt::PrintSupport Qt::Pdf Qt::PdfWidgets)
+    qt_add_resources(LessonMemoTests "shared_status_cases" PREFIX "/fixtures" BASE "tests" FILES tests/sharedStatusCases.json)
     if(WIN32)
         target_link_libraries(LessonMemoTests PRIVATE shell32)
     endif()
@@ -159,12 +173,14 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME settings COMMAND LessonMemoTests --settings)
     add_test(NAME student-list-print COMMAND LessonMemoTests --student-list-print)
     add_test(NAME local-data COMMAND LessonMemoTests --local-data)
-    set_tests_properties(lesson-memo tab-navigation settings student-list-print local-data
+    add_test(NAME shared-session COMMAND LessonMemoTests --shared-session)
+    set_tests_properties(lesson-memo tab-navigation settings student-list-print local-data shared-session
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
         # Windowsのoffscreenプラグインへシステムフォントの場所を渡す。
         set_property(TEST student-list-print APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
         add_test(NAME updater-safety COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updaterSafetyTests.ps1")
+        add_test(NAME production-deploy COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/productionDeployTests.ps1")
     endif()
 endif()

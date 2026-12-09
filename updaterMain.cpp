@@ -1,3 +1,6 @@
+#include "dataIntegrity.h"
+#include "sharedSession.h"
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -20,6 +23,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
@@ -27,6 +31,11 @@
 #include <QVersionNumber>
 #include <QVBoxLayout>
 #include <QVariant>
+#include <memory>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace
 {
@@ -67,13 +76,6 @@ QString releaseDateText(const QString &publishedAt)
     }
 
     return dateTime.toLocalTime().toString("yyyy/MM/dd HH:mm");
-}
-
-// 文字列をPowerShellの単一引用符リテラルとして安全に囲む
-QString quotedPowerShellString(QString text)
-{
-    text.replace('\'', "''");
-    return QString("'%1'").arg(text);
 }
 
 class UpdaterDialog : public QDialog
@@ -254,6 +256,8 @@ private:
         const QJsonArray assets = release.value("assets").toArray();
 
         latestTagName = tagName;
+        static const QRegularExpression releaseTag(R"(\Av?([0-9]+\.[0-9]+\.[0-9]+)\z)");
+        latestVersionText = releaseTag.match(tagName).captured(1);
         latestReleasePageUrl = QUrl(htmlUrl);
         releasePageButton->setEnabled(validReleaseUrl(latestReleasePageUrl));
 
@@ -292,7 +296,7 @@ private:
                 QUrl(selectedAsset.value("browser_download_url").toString().trimmed());
         }
 
-        if (tagName.isEmpty() || latestVersion.isNull())
+        if (latestVersionText.isEmpty() || latestVersion.isNull())
         {
             statusLabel->setText("最新リリースのバージョンを判定できませんでした。");
         }
@@ -425,9 +429,7 @@ private:
             return;
         }
 
-        const QString assetName =
-            latestAssetName.isEmpty() ? QString("TimeTable-update.zip") : latestAssetName;
-        const QString zipPath = QDir(updateDir).filePath(assetName);
+        const QString zipPath = QDir(updateDir).filePath("TimeTable-update.zip");
         QSaveFile zipFile(zipPath);
         zipFile.setDirectWriteFallback(false);
 
@@ -443,9 +445,9 @@ private:
         }
 
         const QByteArray archive = reply->readAll();
-        const QString hash = "sha256:" + QString::fromLatin1(QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex());
+        const QString hash = QString::fromLatin1(QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex());
         if (archive.size() != latestAssetSize || !archive.startsWith("PK") ||
-            (!latestAssetDigest.isEmpty() && latestAssetDigest != hash) ||
+            (!latestAssetDigest.isEmpty() && latestAssetDigest != "sha256:" + hash) ||
             zipFile.write(archive) != archive.size() || !zipFile.commit())
         {
             statusLabel->setText("更新ファイルの検証または保存に失敗しました。インストール先は変更していません。");
@@ -456,7 +458,7 @@ private:
             return;
         }
 
-        if (!startInstallHelper(zipPath))
+        if (!startInstallHelper(zipPath, hash))
         {
             checkButton->setEnabled(true);
             updateButton->setEnabled(validReleaseUrl(latestDownloadUrl));
@@ -465,212 +467,90 @@ private:
             return;
         }
 
-        statusLabel->setText("更新を開始します。Updater を終了してファイルを置き換えます...");
-        detailLabel->setText("置き換え完了後、TimeTable を自動で起動します。");
-        QTimer::singleShot(800, qApp, &QCoreApplication::quit);
+        statusLabel->setText("配布ZIPと起動・更新状態を確認しています...");
+        detailLabel->setText("更新できる場合は、置き換え完了後にTimeTableを自動で起動します。");
     }
 
-    // アプリ終了後にZIPを展開する更新用スクリプトを起動する
-    bool startInstallHelper(const QString &zipPath)
+    // 同じ配布処理を埋め込みリソースから一時フォルダーに書き出す。
+    bool startInstallHelper(const QString &zipPath, const QString &hash)
     {
-        const QString installDir = QCoreApplication::applicationDirPath();
-        const QString helperPath =
-            QFileInfo(zipPath).absoluteDir().filePath("install-update.ps1");
-        QSaveFile helperFile(helperPath);
-        helperFile.setDirectWriteFallback(false);
-
-        if (!helperFile.open(QIODevice::WriteOnly | QIODevice::Text))
+        const QDir work = QFileInfo(zipPath).absoluteDir();
+        for (const QString &name : {"install-update.ps1", "production-files.ps1", "shared-status.ps1", "release-package.ps1"})
         {
-            statusLabel->setText("更新用スクリプトを作成できませんでした。");
-            detailLabel->setText(helperFile.errorString());
-            return false;
+            QFile resource(":/update/" + name);
+            QString error;
+            QByteArray bytes;
+            if (resource.open(QIODevice::ReadOnly)) bytes = resource.readAll();
+            // Windows PowerShell 5.1でも日本語を読めるようBOMを付ける。
+            const QByteArray bom = QByteArray::fromHex("efbbbf");
+            if (bytes.isEmpty() ||
+                !DataIntegrity::atomicWrite(work.filePath(name), bytes.startsWith(bom) ? bytes : bom + bytes, &error))
+            {
+                statusLabel->setText("更新用スクリプトを保存できませんでした。");
+                detailLabel->setText(error);
+                return false;
+            }
         }
 
-        const QString script = QString(R"PS($ErrorActionPreference = 'Stop'
-$zip = %1
-$install = %2
-$updaterPid = %3
-$work = Split-Path -Parent $zip
-$extract = Join-Path $work 'extract'
-$log = Join-Path $work 'update-error.log'
-$updateLock = $null
-$updateLockPath = Join-Path $install '.timetable-update.lock'
-Set-Location -LiteralPath $env:TEMP
-
-function Get-TimeTableProcess {
-  Get-Process -Name TimeTable, TimeTableUpdater -ErrorAction SilentlyContinue | Where-Object {
-    try {
-      $_.Path -and ([IO.Path]::GetDirectoryName($_.Path) -eq $install)
-    } catch {
-      $false
-    }
-  }
-}
-
-function Wait-TimeTableProcesses {
-  param([int]$Seconds)
-  $limit = (Get-Date).AddSeconds($Seconds)
-
-  while ((Get-Date) -lt $limit) {
-    $running = @(Get-TimeTableProcess)
-
-    if ($running.Count -eq 0) {
-      return
-    }
-
-    Start-Sleep -Milliseconds 500
-  }
-
-  $running = @(Get-TimeTableProcess)
-
-  if ($running.Count -gt 0) {
-    throw "TimeTable is still running. Update cancelled; save your work and close the application before retrying."
-  }
-
-  Start-Sleep -Seconds 2
-}
-
-function Wait-UpdaterExit {
-  $limit = (Get-Date).AddSeconds(30)
-
-  while ((Get-Date) -lt $limit) {
-    $updater = Get-Process -Id $updaterPid -ErrorAction SilentlyContinue
-
-    if ($null -eq $updater) {
-      return
-    }
-
-    Start-Sleep -Milliseconds 500
-  }
-
-  throw "Updater is still running. Update cancelled."
-}
-
-function Get-UpdateFileHash {
-  param([string]$Path)
-  $stream = [IO.File]::OpenRead($Path)
-  $algorithm = [Security.Cryptography.SHA256]::Create()
-  try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)) }
-  finally { $algorithm.Dispose(); $stream.Dispose() }
-}
-
-function Install-VerifiedFiles {
-  $required = @('TimeTable.exe', 'TimeTableUpdater.exe', 'Qt6Core.dll', 'Qt6Widgets.dll', 'platforms/qwindows.dll')
-  foreach ($name in $required) {
-    $path = Join-Path $extract $name
-    if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
-      throw "Required update file missing: $name"
-    }
-  }
-  $backup = Join-Path $work 'original-app'
-  New-Item -ItemType Directory -Path $backup | Out-Null
-  $files = @(Get-ChildItem -LiteralPath $extract -File -Recurse)
-  $prepared = @()
-  foreach ($file in $files) {
-    $relative = $file.FullName.Substring($extract.Length + 1)
-    # 保存データとユーザーの出力は更新ZIPに含まれていても取り込まない。
-    $topDirectory = $relative.Replace('\', '/').Split('/')[0]
-    if ($topDirectory -in @('data', 'schedules', 'backups', 'schedulePDF', 'guidanceReportPDF', 'salaryPDF') -or $relative -match '\.lock$') { continue }
-    if ($relative -notmatch '\.(exe|dll|qm)$' -and $relative.Replace('\', '/') -ne 'defaults/manual.md') { continue }
-    $target = [IO.Path]::GetFullPath((Join-Path $install $relative))
-    $prefix = [IO.Path]::GetFullPath($install).TrimEnd('\') + '\'
-    if (!$target.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid update path' }
-    $old = Join-Path $backup $relative
-    $existed = Test-Path -LiteralPath $target -PathType Leaf
-    if ($existed) {
-      New-Item -ItemType Directory -Path (Split-Path -Parent $old) -Force | Out-Null
-      Copy-Item -LiteralPath $target -Destination $old -ErrorAction Stop
-      if ((Get-UpdateFileHash $target) -ne (Get-UpdateFileHash $old)) { throw 'Backup verification failed' }
-    }
-    $prepared += [PSCustomObject]@{ Source=$file.FullName; Target=$target; Old=$old; Existed=$existed }
-  }
-  $changed = @()
-  try {
-    foreach ($item in $prepared) {
-      New-Item -ItemType Directory -Path (Split-Path -Parent $item.Target) -Force | Out-Null
-      $changed += $item
-      Copy-Item -LiteralPath $item.Source -Destination $item.Target -Force -ErrorAction Stop
-      if ((Get-UpdateFileHash $item.Source) -ne (Get-UpdateFileHash $item.Target)) { throw 'Install verification failed' }
-    }
-  } catch {
-    $failure = $_
-    $rollbackErrors = @()
-    foreach ($item in $changed) {
-      try {
-        if ($item.Existed) { Copy-Item -LiteralPath $item.Old -Destination $item.Target -Force -ErrorAction Stop }
-        elseif (Test-Path -LiteralPath $item.Target) { Remove-Item -LiteralPath $item.Target -ErrorAction Stop }
-      } catch { $rollbackErrors += $item.Target }
-    }
-    throw "Update failed: $failure. Original files: $backup. Rollback failures: $($rollbackErrors -join ', ')"
-  }
-}
-
-try {
-  if (Test-Path -LiteralPath $extract) { throw 'Update staging directory already exists' }
-
-  New-Item -ItemType Directory -Path $extract | Out-Null
-
-  $processes = @(Get-TimeTableProcess)
-
-  foreach ($process in $processes) {
-    try {
-      $process.CloseMainWindow() | Out-Null
-    } catch {}
-  }
-
-  $updateLock = [IO.File]::Open($updateLockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-  Wait-TimeTableProcesses -Seconds 20
-  Wait-UpdaterExit
-  Start-Sleep -Seconds 3
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
-  [IO.Compression.ZipFile]::ExtractToDirectory($zip, $extract)
-  Install-VerifiedFiles
-  $updateLock.Dispose()
-  $updateLock = $null
-  Remove-Item -LiteralPath $updateLockPath
-  Start-Process -FilePath (Join-Path $install 'TimeTable.exe') -WorkingDirectory $install
-} catch {
-  $_ | Out-File -LiteralPath $log -Encoding UTF8
-  Start-Process notepad.exe $log
-} finally {
-  if ($null -ne $updateLock) {
-    $updateLock.Dispose()
-    Remove-Item -LiteralPath $updateLockPath -ErrorAction SilentlyContinue
-  }
-}
-)PS")
-            .arg(
-                quotedPowerShellString(zipPath),
-                quotedPowerShellString(installDir),
-                QString::number(QCoreApplication::applicationPid()));
-
-        // Windows PowerShell 5.1にもUTF-8として読ませる。
-        const QByteArray scriptBytes = QByteArray::fromHex("efbbbf") + script.toUtf8();
-        if (helperFile.write(scriptBytes) != scriptBytes.size() || !helperFile.commit())
-        {
-            statusLabel->setText("更新用スクリプトを保存できませんでした。");
-            return false;
-        }
-
-        QStringList arguments;
-        arguments << "-NoProfile"
-                  << "-ExecutionPolicy"
-                  << "Bypass"
-                  << "-File"
-                  << helperPath;
-
-        const bool started = QProcess::startDetached(
-            "powershell",
-            arguments,
-            QDir::tempPath());
-
-        if (!started)
+        QProcess helper;
+        helper.setProgram(QDir(qEnvironmentVariable("SystemRoot")).filePath("System32/WindowsPowerShell/v1.0/powershell.exe"));
+        helper.setArguments({"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", work.filePath("install-update.ps1"),
+                             "-Install", QCoreApplication::applicationDirPath(), "-Zip", zipPath,
+                             "-UpdaterPid", QString::number(QCoreApplication::applicationPid()),
+                             "-UpdaterVersion", kCurrentVersion, "-TargetVersion", latestVersionText, "-ArchiveHash", hash});
+        helper.setWorkingDirectory(work.absolutePath());
+#ifdef Q_OS_WIN
+        helper.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *arguments) {
+            arguments->flags = (arguments->flags & ~CREATE_NEW_CONSOLE) | CREATE_NO_WINDOW;
+        });
+#endif
+        qint64 helperPid = 0;
+        if (!helper.startDetached(&helperPid))
         {
             statusLabel->setText("更新用スクリプトを起動できませんでした。");
-            detailLabel->setText(helperPath);
+            detailLabel->setText(work.absolutePath());
+            return false;
         }
 
-        return started;
+        // 更新ロックと状態ができた通知を待つ。親の終了まで補助プロセスは置き換えを開始しない。
+        std::shared_ptr<void> helperProcess;
+        bool exitedBeforeCheck = false;
+#ifdef Q_OS_WIN
+        const HANDLE handle = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(helperPid));
+        exitedBeforeCheck = !handle && GetLastError() == ERROR_INVALID_PARAMETER;
+        if (handle) helperProcess = std::shared_ptr<void>(handle, [](void *value) { CloseHandle(value); });
+#endif
+        auto *wait = new QTimer(this);
+        connect(wait, &QTimer::timeout, this, [this, wait, work, helperProcess, exitedBeforeCheck] {
+            if (QFileInfo::exists(work.filePath("updater-ready")))
+            {
+                wait->stop();
+                QCoreApplication::quit();
+                return;
+            }
+            QFile log(work.filePath("update-error.log"));
+            bool exited = exitedBeforeCheck;
+#ifdef Q_OS_WIN
+            if (helperProcess) exited = WaitForSingleObject(helperProcess.get(), 0) == WAIT_OBJECT_0;
+#endif
+            const bool hasLog = log.open(QIODevice::ReadOnly);
+            if (hasLog || exited)
+            {
+                wait->stop();
+                wait->deleteLater();
+                statusLabel->setText("更新前の確認で停止しました。");
+                const QString message = hasLog ? QString::fromUtf8(log.readAll()) : "更新用スクリプトが準備完了前に終了しました。";
+                QMessageBox box(QMessageBox::Warning, "更新できません", message, QMessageBox::Ok, this);
+                box.setTextFormat(Qt::PlainText);
+                box.exec();
+                checkButton->setEnabled(true);
+                updateButton->setEnabled(true);
+                releasePageButton->setEnabled(validReleaseUrl(latestReleasePageUrl));
+                progressBar->hide();
+            }
+        });
+        wait->start(250);
+        return true;
     }
 
     QLabel *currentVersionLabel = nullptr;
@@ -687,6 +567,7 @@ try {
     qint64 latestAssetSize = 0;
     QString latestAssetDigest;
     QString latestTagName;
+    QString latestVersionText;
 };
 }
 
@@ -697,10 +578,23 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName("TimeTableUpdater");
     QApplication::setApplicationVersion(kCurrentVersion);
 
-    // ローカル配布とGitHub更新で同じマーカーを確認する。
-    if (QFileInfo::exists(QCoreApplication::applicationDirPath() + "/.timetable-update.lock"))
+    // ローカルの起動記録は補助処理がプロセスを照合し、正常終了を待つ。
+    QList<SharedSession::Record> blockers;
+    for (const auto &record : SharedSession::inspect(QCoreApplication::applicationDirPath()))
     {
-        QMessageBox::warning(nullptr, "起動できません", "TimeTableを更新中です。更新と同期が完了してから開いてください。");
+        const auto name = QFileInfo(record.path).fileName();
+        if (name == ".timetable.lock" || (record.active && record.fields.value("status") == "running" &&
+            record.fields.value("hostname").toString().compare(qEnvironmentVariable("COMPUTERNAME"), Qt::CaseInsensitive) == 0))
+            continue;
+        blockers.append(record);
+    }
+    if (!blockers.isEmpty())
+    {
+        QMessageBox dialog(QMessageBox::Warning, "更新できません", "起動・更新の記録を確認してください。", QMessageBox::Close);
+        dialog.setTextFormat(Qt::PlainText);
+        dialog.setInformativeText(SharedSession::describe(blockers.mid(0, 2)));
+        dialog.setDetailedText(SharedSession::describe(blockers));
+        dialog.exec();
         return 1;
     }
 

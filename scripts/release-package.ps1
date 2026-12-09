@@ -28,8 +28,8 @@ function Get-ReleasePathKind([string]$path, [switch]$Directory, [switch]$Legacy)
             throw "Invalid ZIP path: $path"
         }
     }
-    if ($path -match '(^|/)(data|schedules|backups|schedulePDF|guidanceReportPDF|salaryPDF|local|AppData|CMakeFiles|\.git)(/|$)' -or
-        $path -match '\.(schedule|lock|ini)$') {
+    if ($path -match '(^|/)(data|schedules|backups|schedulePDF|guidanceReportPDF|salaryPDF|local|AppData|CMakeFiles|\.git|\.timetable-status)(/|$)' -or
+        $path -match '\.(schedule|lock|rmlock|ini)(/|$)|(^|/)\.timetable-deploy-[^/]+\.tmp(/|$)') {
         throw "Forbidden ZIP entry: $path"
     }
     if (!$Directory -and $path -ceq 'timetable-release.json') { return 'Metadata' }

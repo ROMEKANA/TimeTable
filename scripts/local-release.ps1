@@ -10,7 +10,12 @@ function Get-LocalReleaseSource([string]$projectRoot) {
     if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') { throw 'GitのHEADを読み取れません。' }
     $status = @(git --no-optional-locks -C $projectRoot status --porcelain)
     if ($LASTEXITCODE -ne 0) { throw 'Gitの作業ツリーを確認できません。' }
-    return [pscustomobject]@{ Commit = $commit; Status = $status -join "`n"; Dirty = $status.Count -gt 0 }
+    if ($status.Count) { throw '未コミットの変更があります。GitHubにpushしたmasterと同じソースを使ってください。' }
+    $remote = @(git -C $projectRoot ls-remote --exit-code origin refs/heads/master)
+    if ($LASTEXITCODE -ne 0 -or $remote.Count -ne 1 -or $remote[0] -cne "$commit`trefs/heads/master") {
+        throw 'HEADがoriginのmasterにpush済みであることを確認できません。接続とpushの状態を確認してください。'
+    }
+    return $commit
 }
 
 function Get-LocalQpdf([string]$localRoot, [string]$work, $config, [string]$configuredArchive) {
@@ -43,15 +48,19 @@ function Get-LocalQpdf([string]$localRoot, [string]$work, $config, [string]$conf
 }
 
 function New-LocalRelease([string]$projectRoot, [string]$work, [string]$output, $settings) {
-    $version = Get-ReleaseVersion $projectRoot
+    $source = Get-LocalReleaseSource $projectRoot
+    # ビルド中に作業ツリーが編集されても、ZIPは確認済みのコミットから作られる。
+    $snapshot = Join-Path $work 'source.zip'
+    $sourceRoot = Join-Path $work 'src'
+    Invoke-ReleaseCommand '配布対象コミットの展開準備' 'git' @('-C', $projectRoot, 'archive', '--format=zip', "--output=$snapshot", $source)
+    [IO.Compression.ZipFile]::ExtractToDirectory($snapshot, $sourceRoot)
+    $version = Get-ReleaseVersion $sourceRoot
     $zipPath = Join-Path $output "TimeTable-v$version-win64.zip"
     if ((Test-Path -LiteralPath $zipPath) -or (Test-Path -LiteralPath "$zipPath.sha256")) {
         throw "同じバージョンのZIPまたはSHA256ファイルがあります。保存済みZIPで再配布するか、バージョンを更新してください。 $zipPath"
     }
-    $source = Get-LocalReleaseSource $projectRoot
-    Write-Host "ビルド対象 v$version / $($source.Commit)"
-    if ($source.Dirty) { Write-Warning '未コミットの変更を含む作業ツリーからビルドします。表示したコミットはHEADです。' }
-    $config = Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'release-config.json') | ConvertFrom-Json
+    Write-Host "ビルド対象 v$version / $source"
+    $config = Get-Content -Raw -LiteralPath (Join-Path $sourceRoot 'release-config.json') | ConvertFrom-Json
     $qtInstall = if ($settings.qtInstallRoot) { $settings.qtInstallRoot } else { 'C:/Qt' }
     $qt = Join-Path $qtInstall "$($config.qtVersion)/mingw_64"
     $mingwVersion = $config.mingwPackageVersion.Split('-')[0]
@@ -82,36 +91,29 @@ function New-LocalRelease([string]$projectRoot, [string]$work, [string]$output, 
         }
         Write-Host "依存環境確認済み Qt $installedQt / MinGW $installedGcc / qpdf $($config.qpdfVersion)"
 
-        $buildRoot = Join-Path $projectRoot 'build/local-deploy'
-        $debug = Join-Path $buildRoot 'Debug'
-        $release = Join-Path $buildRoot 'Release'
+        $debug = Join-Path $work 'debug'
+        $release = Join-Path $work 'release'
         $qtCmake = Join-Path $qt 'lib/cmake/Qt6'
-        $configure = @('-S', $projectRoot, '-G', 'Ninja', "-DQt6_DIR=$qtCmake",
+        $configure = @('-S', $sourceRoot, '-G', 'Ninja', "-DQt6_DIR=$qtCmake",
             "-DCMAKE_CXX_COMPILER=$compiler", "-DCMAKE_MAKE_PROGRAM=$ninja")
         Invoke-ReleaseCommand 'Debug構成' $cmake ($configure + @('-B', $debug, '-DCMAKE_BUILD_TYPE=Debug', '-DBUILD_TESTING=ON'))
         Invoke-ReleaseCommand 'Debugビルド' $cmake @('--build', $debug, '--target', 'all', '--parallel', '2')
         Invoke-ReleaseCommand 'CTest' $ctest @('--test-dir', $debug, '--output-on-failure')
-        foreach ($test in @('releaseWorkflowTests.ps1', 'productionDeployTests.ps1')) {
-            $testLog = Join-Path $work "$test.log"
-            try {
-                & (Join-Path $PSScriptRoot "../tests/$test") *> $testLog
-                Get-Content -LiteralPath $testLog -Tail 1 | Out-Host
-            } catch {
-                Get-Content -LiteralPath $testLog -Tail 20 | Out-Host
-                throw "$test に失敗しました。 $($_.Exception.Message)"
-            }
+        $testLog = Join-Path $work 'releaseWorkflowTests.log'
+        try {
+            & (Join-Path $sourceRoot 'tests/releaseWorkflowTests.ps1') *> $testLog
+            Get-Content -LiteralPath $testLog -Tail 1 | Out-Host
+        } catch {
+            Get-Content -LiteralPath $testLog -Tail 20 | Out-Host
+            throw "リリースの安全性テストに失敗しました。 $($_.Exception.Message)"
         }
         Write-Host 'Debugビルド・CTest・リリースとデプロイの安全性テスト成功'
 
         Invoke-ReleaseCommand 'Release構成' $cmake ($configure + @('-B', $release, '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF'))
         Invoke-ReleaseCommand 'Releaseビルド' $cmake @('--build', $release, '--target', 'all', '--parallel', '2')
-        $afterBuild = Get-LocalReleaseSource $projectRoot
-        if ($afterBuild.Commit -ne $source.Commit -or $afterBuild.Status -cne $source.Status -or (Get-ReleaseVersion $projectRoot) -ne $version) {
-            throw 'ビルド中にHEAD・変更一覧・バージョンのいずれかが変わりました。確認してやり直してください。'
-        }
         $packageArguments = @{ BuildDirectory = $release; QtRoot = $qt; QpdfRoot = $qpdf; OutputDirectory = $output
-            SourceCommit = $source.Commit; SourceDirty = $source.Dirty }
-        & (Join-Path $PSScriptRoot 'new-release-package.ps1') @packageArguments
+            SourceCommit = $source }
+        & (Join-Path $sourceRoot 'scripts/new-release-package.ps1') @packageArguments
         return $zipPath
     } finally {
         $env:PATH = $previousPath

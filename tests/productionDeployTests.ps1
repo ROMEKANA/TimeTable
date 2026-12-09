@@ -2,10 +2,12 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../scripts/deploy-production.ps1')
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('timetable-deploy-test-' + [Guid]::NewGuid().ToString('N'))
+$testParent = [IO.Path]::GetTempPath().TrimEnd('\')
+$testRoot = Join-Path $testParent ('td-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($testRoot) | Out-Null
 $checks = @{ Count = 0 }
-$console = @{ Answer = 'DEPLOY'; VersionAllowed = $true; Confirmed = 0; Version = [version]'0.3.47'; Fail = ''; FailRollback = $false }
+$console = @{ Answer = 'DEPLOY'; VersionAllowed = $true; Confirmed = 0; Version = [version]'0.3.49'; Fail = ''; FailRollback = $false
+    OnConfirm = $null; OnWrite = $null }
 $originalWrite = ${function:Set-DeploymentFile}
 $originalVersion = ${function:Get-InstalledVersion}
 
@@ -20,7 +22,36 @@ function Assert-DeployFailure([scriptblock]$operation, [string]$expected) {
     Assert-Deploy ($failure.Contains($expected)) "Expected failure [$expected], got [$failure]"
 }
 
-function Read-Host { return $console.Answer }
+# 配布用のソース選別はGitHubや開発中の作業ツリーに触れずに検証する。
+& {
+    $gitFixture = @{ Commit = 'a' * 40; Remote = 'a' * 40; Dirty = $false; Offline = $false }
+    function git {
+        $global:LASTEXITCODE = 0
+        if ($args -contains 'rev-parse') { return $gitFixture.Commit }
+        if ($args -contains 'status') {
+            if ($gitFixture.Dirty) { return ' M CMakeLists.txt' }
+            return
+        }
+        if ($args -contains 'ls-remote') {
+            if ($gitFixture.Offline) { $global:LASTEXITCODE = 128; return }
+            return ($gitFixture.Remote + [char]9 + 'refs/heads/master')
+        }
+        throw 'Unexpected Git operation'
+    }
+    Assert-Deploy ((Get-LocalReleaseSource $project) -ceq $gitFixture.Commit) 'Pushed source was rejected'
+    $gitFixture.Dirty = $true
+    Assert-DeployFailure { Get-LocalReleaseSource $project } '未コミット'
+    $gitFixture.Dirty = $false
+    $gitFixture.Remote = 'b' * 40
+    Assert-DeployFailure { Get-LocalReleaseSource $project } 'push済み'
+    $gitFixture.Offline = $true
+    Assert-DeployFailure { Get-LocalReleaseSource $project } 'push済み'
+}
+
+function Read-Host {
+    if ($console.OnConfirm) { & $console.OnConfirm }
+    return $console.Answer
+}
 
 function Get-InstalledVersion([string]$exe) {
     if ($exe -like '*\extract\*') { return (& $originalVersion $exe) }
@@ -35,10 +66,11 @@ function Confirm-DeploymentVersion([version]$version, [version]$installed) {
     return $true
 }
 
-function Set-DeploymentFile([string]$source, [string]$target, [string]$temporary, [string]$hash, [bool]$replace) {
+function Set-DeploymentFile([string]$source, [string]$target, [string]$temporary, [string]$hash, [bool]$replace, [scriptblock]$beforeSwitch) {
     if ($console.Fail -and $target.EndsWith($console.Fail) -and $source -notlike '*original-app*') { throw 'Injected file write failure' }
     if ($console.FailRollback -and $source -like '*original-app*') { throw 'Injected rollback failure' }
     & $originalWrite @PSBoundParameters
+    if ($console.OnWrite -and $beforeSwitch) { & $console.OnWrite }
 }
 
 function Write-FixtureFile([string]$root, [string]$relative, [string]$data) {
@@ -63,7 +95,7 @@ function New-TestZip([string]$folder, [string]$version, [string]$extra, [switch]
     $zip = [IO.Compression.ZipFile]::Open($path, 'Create')
     try {
         $entries = [ordered]@{}
-        foreach ($name in $payload.Keys) { $entries[$name] = $payload[$name] }
+        foreach ($name in $payload.Keys) { $entries[$name] = if ($Legacy) { 'legacy-' + $payload[$name] } else { $payload[$name] } }
         if (!$Legacy) {
             $entries['timetable-release.json'] = @{ Version = $version; Commit = 'a' * 40; Dirty = $false } | ConvertTo-Json -Compress
         }
@@ -97,9 +129,10 @@ function Assert-Unchanged($fixture) {
     Assert-Deploy ([IO.File]::ReadAllText((Join-Path $fixture.Root 'defaults/manual.md')) -eq 'old') 'Original manual changed'
     Assert-Deploy (!(Test-Path -LiteralPath (Join-Path $fixture.Root 'plugins'))) 'An added directory was left behind'
     Assert-Deploy (!(Test-Path -LiteralPath (Join-Path $fixture.Root '.timetable-update.lock'))) 'An update lock was left behind'
+    Assert-Deploy (!@(Get-SharedSessions $fixture.Root).Count) 'An update session was left behind'
 }
 
-$zip = New-TestZip (Join-Path $testRoot 'saved') '0.3.48'
+$zip = New-TestZip (Join-Path $testRoot 'saved') '0.3.50'
 $success = New-DeployFixture 'success'
 $unchangedDll = Join-Path $success.Root 'Qt6Core.dll'
 [IO.File]::SetLastWriteTimeUtc($unchangedDll, [datetime]'2020-01-01')
@@ -116,6 +149,7 @@ foreach ($file in $protected) {
 }
 Assert-Deploy (([IO.File]::ReadAllText((Join-Path $success.Work 'original-app/TimeTable.exe'))) -eq 'old') 'Missing verified backup'
 Assert-Deploy (!(Test-Path -LiteralPath (Join-Path $success.Root '.timetable-update.lock'))) 'Success left a lock behind'
+Assert-Deploy (!@(Get-SharedSessions $success.Root).Count) 'Success left a session behind'
 $repeatWork = Join-Path $testRoot 'repeat'
 [IO.Directory]::CreateDirectory($repeatWork) | Out-Null
 $success.Work = $repeatWork
@@ -183,7 +217,9 @@ try {
 }
 
 foreach ($extra in @('../escape.dll', 'platforms/con.dll', 'a.dll:stream', 'data/custom.dll', 'salaryPDF/pay.dll', 'config.json',
-    'Qt6Core.dll/alias.dll', 'PLATFORMS/other.dll')) {
+    'Qt6Core.dll/alias.dll', 'PLATFORMS/other.dll', '.timetable.lock', '.timetable-update.lock', '.timetable.lock/other.dll',
+    '.timetable-update.lock/other.dll', '.timetable.lock.rmlock/other.dll', '.timetable-deploy-fixture.tmp/other.dll',
+    '.timetable-status/', '.timetable-status/other.dll', '.timetable-status/running-test.json')) {
     $badZip = New-TestZip (Join-Path $testRoot ([Guid]::NewGuid().ToString('N'))) '0.3.48' $extra
     Assert-DeployFailure { Read-ReleaseArchive $badZip -CheckChecksum } 'ZIP'
 }
@@ -199,6 +235,58 @@ $updateBusy = New-DeployFixture 'update-busy'
 Write-FixtureFile $updateBusy.Root '.timetable-update.lock' 'other update'
 Assert-DeployFailure { Invoke-Fixture $updateBusy $zip } '更新ロックを作成できません'
 Assert-Deploy ([IO.File]::ReadAllText((Join-Path $updateBusy.Root '.timetable-update.lock')) -eq 'other update') 'Other updater lock was removed'
+
+function Write-RemoteSession([string]$root, [string]$status, [int]$age = 0) {
+    $id = [Guid]::NewGuid().ToString()
+    $record = @{ schemaVersion = 1; status = $status; hostname = 'OTHER-PC'; pid = $PID; version = '0.3.50'; sessionId = $id
+        startedAt = [datetime]::UtcNow.AddMinutes(-30).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+        lastHeartbeat = [datetime]::UtcNow.AddSeconds(-$age).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+        updateMethod = 'updater'; targetVersion = '0.3.50' }
+    $relative = ".timetable-status/$status-$id.json"
+    Write-FixtureFile $root $relative ($record | ConvertTo-Json)
+    return (Join-Path $root $relative)
+}
+
+$remote = New-DeployFixture 'remote'
+$remotePath = Write-RemoteSession $remote.Root running
+$remoteHash = Get-PackageHash $remotePath
+Invoke-Fixture $remote $zip -DryRun
+Assert-Deploy ((Get-PackageHash $remotePath) -eq $remoteHash -and ![IO.File]::Exists((Join-Path $remote.Root $updateLockName))) 'Dry-run changed shared state'
+$remote.Work = Join-Path $testRoot 'remote-blocked'
+Assert-DeployFailure { Invoke-Fixture $remote $zip } 'OTHER-PC'
+Assert-Deploy ([IO.File]::Exists($zip) -and [IO.File]::Exists("$zip.sha256")) 'Blocked deployment consumed saved ZIP'
+[IO.File]::Delete($remotePath)
+$remote.Work = Join-Path $testRoot 'remote-retry'
+Invoke-Fixture $remote $zip
+Assert-Deploy (([IO.File]::ReadAllText((Join-Path $remote.Root 'TimeTable.exe'))) -eq 'new') 'Saved ZIP retry did not deploy'
+
+$remoteUpdate = New-DeployFixture 'remote-update'
+$null = Write-RemoteSession $remoteUpdate.Root updating
+Assert-DeployFailure { Invoke-Fixture $remoteUpdate $zip } '更新中 / PC OTHER-PC'
+$stale = New-DeployFixture 'stale'
+$null = Write-RemoteSession $stale.Root running 360
+Assert-DeployFailure { Invoke-Fixture $stale $zip } '状態不明 / PC OTHER-PC'
+
+$late = New-DeployFixture 'late'
+$console.OnConfirm = { $null = Write-RemoteSession $late.Root running }
+Assert-DeployFailure { Invoke-Fixture $late $zip } 'OTHER-PC'
+$console.OnConfirm = $null
+Assert-Deploy (![IO.File]::Exists((Join-Path $late.Work 'recovery.json'))) 'Late conflict allowed backups or copy'
+
+$during = New-DeployFixture 'during'
+$console.OnWrite = {
+    Assert-Deploy (@(Get-SharedSessions $during.Root | Where-Object { $_.Active -and $_.Status -eq 'updating' }).Count -eq 1) 'Update lacked an active session'
+    $null = Write-RemoteSession $during.Root running
+}
+Assert-DeployFailure { Invoke-Fixture $during $zip } '変更をロールバックしました'
+$console.OnWrite = $null
+Assert-Deploy (([IO.File]::ReadAllText((Join-Path $during.Root 'defaults/manual.md'))) -eq 'old') 'Late conflict did not roll back the update'
+Assert-Deploy (@(Get-SharedSessions $during.Root | Where-Object Hostname -eq 'OTHER-PC').Count -eq 1) 'Rollback removed the other session'
+
+$changed = New-DeployFixture 'changed'
+$console.OnConfirm = { Write-FixtureFile $changed.Root 'TimeTable.exe' 'unrelated change' }
+Assert-DeployFailure { Invoke-Fixture $changed $zip } '比較後に配布先の内容が変わりました'
+$console.OnConfirm = $null
 $inUse = New-DeployFixture 'in-use'
 $handle = [IO.File]::Open((Join-Path $inUse.Root 'TimeTable.exe'), 'Open', 'Read', 'Read')
 try {
@@ -217,6 +305,7 @@ $incomplete = New-DeployFixture 'rollback-failure'
 $console.FailRollback = $true
 Assert-DeployFailure { Invoke-Fixture $incomplete $zip } '自動復旧に失敗'
 Assert-Deploy ($incomplete.State.KeepWork -and (Test-Path -LiteralPath (Join-Path $incomplete.Root '.timetable-update.lock'))) 'Failed rollback did not retain recovery state'
+Assert-Deploy (@(Get-SharedSessions $incomplete.Root).Count -eq 1) 'Failed rollback lost the update status'
 $journal = [IO.File]::ReadAllText((Join-Path $incomplete.Work 'recovery.json')) | ConvertFrom-Json
 Assert-Deploy ((Get-PackageHash (Join-Path $journal.Backup 'TimeTableUpdater.exe')) -eq ($journal.Files | Where-Object Path -eq 'TimeTableUpdater.exe').Before) 'Failed rollback has no verified backup'
 $console.Fail = ''
@@ -232,12 +321,16 @@ $console.VersionAllowed = $true
 $downgrade = New-DeployFixture 'approved-downgrade'
 Invoke-Fixture $downgrade $legacy
 Assert-Deploy ($console.Confirmed -eq 2) 'Approved downgrade was not confirmed'
-Assert-Deploy ([IO.File]::ReadAllText((Join-Path $downgrade.Root 'TimeTable.exe')) -eq 'new') 'Saved legacy ZIP was not applied'
+Assert-Deploy ([IO.File]::ReadAllText((Join-Path $downgrade.Root 'TimeTable.exe')) -eq 'legacy-new') 'Saved legacy ZIP was not applied'
 Assert-Deploy (!(Test-Path -LiteralPath (Join-Path $downgrade.Root 'CMakeCache.txt.prev'))) 'Legacy development file was deployed'
+$downgrade.Work = Join-Path $testRoot 'after-downgrade'
+$console.Version = [version]'0.3.29'
+Invoke-Fixture $downgrade $zip
+Assert-Deploy (([IO.File]::ReadAllText((Join-Path $downgrade.Root 'TimeTable.exe'))) -eq 'new') 'Legacy rollback could not be upgraded again'
 
 Write-Host "Production deployment tests passed: $($checks.Count) checks."
 # 検証が失敗した場合は確認できるように残し、成功時はこの実行の一時領域だけを片付ける。
-if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($testRoot)) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
-    [IO.Path]::GetFileName($testRoot) -match '^timetable-deploy-test-[0-9a-f]{32}$') {
+if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($testRoot)) -eq $testParent -and
+    [IO.Path]::GetFileName($testRoot) -match '^td-[0-9a-f]{32}$') {
     [IO.Directory]::Delete($testRoot, $true)
 }

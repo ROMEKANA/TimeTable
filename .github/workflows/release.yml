@@ -10,8 +10,12 @@ on:
       - scripts/**release*.ps1
       - scripts/production-files.ps1
       - scripts/deploy-production.ps1
+      - scripts/shared-status.ps1
+      - scripts/install-update.ps1
       - tests/releaseWorkflowTests.ps1
       - tests/productionDeployTests.ps1
+      - tests/updaterSafetyTests.ps1
+      - tests/sharedStatusCases.json
       - release-config.json
 
 permissions:
@@ -40,6 +44,7 @@ jobs:
         run: |
           ./tests/releaseWorkflowTests.ps1
           ./tests/productionDeployTests.ps1
+          ./tests/updaterSafetyTests.ps1
 
   build:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'ROMEKANA/TimeTable' && github.ref == 'refs/heads/master'

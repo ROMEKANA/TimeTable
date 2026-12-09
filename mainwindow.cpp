@@ -168,26 +168,12 @@ MainWindow::~MainWindow()
 // 未反映・未保存の内容を確認して終了可否を決める
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    if (!guidanceReportPdfSourcePath.isEmpty() && !confirmDiscardGuidanceReportInput())
+    if ((!guidanceReportPdfSourcePath.isEmpty() && !confirmDiscardGuidanceReportInput()) ||
+        !confirmStudentEditorChanges() || !confirmTeacherEditorChanges() ||
+        !confirmSaveScheduleChanges("時間割の保存"))
     {
         event->ignore();
-        return;
-    }
-    if (!confirmStudentEditorChanges())
-    {
-        event->ignore();
-        return;
-    }
-
-    if (!confirmTeacherEditorChanges())
-    {
-        event->ignore();
-        return;
-    }
-
-    if (!confirmSaveScheduleChanges("時間割の保存"))
-    {
-        event->ignore();
+        emit closeCancelled();
         return;
     }
 

@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "sharedSession.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -6,9 +7,10 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLocale>
-#include <QLockFile>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QTranslator>
+#include <algorithm>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -115,6 +117,45 @@ namespace
 
         return QString();
     }
+
+    // 起動を拒否した画面から、古い記録だけを明示的に解除できる。
+    bool confirmSessionRecovery(const QString &root, const QList<SharedSession::Record> &records, const QString &error)
+    {
+        QMessageBox dialog(QMessageBox::Warning, "起動できません",
+                           error.isEmpty() ? "同じ実行フォルダーに起動・更新の記録があります。" : error,
+                           QMessageBox::Close);
+        dialog.setTextFormat(Qt::PlainText);
+        dialog.setDetailedText(SharedSession::describe(records));
+        if (!records.isEmpty()) dialog.setInformativeText(SharedSession::describe(records.mid(0, 2)));
+        QPushButton *recover = nullptr;
+        if (!records.isEmpty() && std::all_of(records.cbegin(), records.cend(), [](const auto &record) { return record.recoverable; }))
+            recover = dialog.addButton("古いロックの解除を確認…", QMessageBox::ActionRole);
+        dialog.exec();
+        if (!recover || dialog.clickedButton() != recover) return false;
+
+        QMessageBox confirmation(QMessageBox::Warning, "古いロックを解除",
+            "表示されたPCでTimeTableと更新処理が終了し、更新に失敗した場合は配布ファイルを復旧済みであることを確認してください。\n"
+            "Google Driveの同期には遅れがあり、表示だけでは別PCでの終了を確認できません。\n\n"
+            "以下の記録を解除しますか？", QMessageBox::Yes | QMessageBox::No);
+        confirmation.setTextFormat(Qt::PlainText);
+        confirmation.setInformativeText(SharedSession::describe(records.mid(0, 2)));
+        confirmation.setDetailedText(SharedSession::describe(records));
+        confirmation.setDefaultButton(QMessageBox::No);
+        if (confirmation.exec() != QMessageBox::Yes) return false;
+        if (SharedSession::clearAfterConfirmation(root, records)) return true;
+        QMessageBox::warning(nullptr, "解除できません", "状態が変更されたか、使用中のファイルがあります。最新の状態を確認してください。");
+        return false;
+    }
+
+    void showSessionWarning(QWidget *parent, const QString &message, const QString &details = {})
+    {
+        auto *dialog = new QMessageBox(QMessageBox::Warning, "共有起動状態", message, QMessageBox::Ok, parent);
+        dialog->setTextFormat(Qt::PlainText);
+        dialog->setDetailedText(details);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setModal(false);
+        dialog->show();
+    }
 }
 
 // アプリを初期化してメインウィンドウを表示する
@@ -123,13 +164,16 @@ int main(int argc, char *argv[])
     QApplication a(argc, argv);
     QCoreApplication::setApplicationName("TimeTable");
     QCoreApplication::setApplicationVersion(TIMETABLE_VERSION);
-    const QString updateLockPath = QCoreApplication::applicationDirPath() + "/.timetable-update.lock";
-    QLockFile instanceLock(QCoreApplication::applicationDirPath() + "/.timetable.lock");
-    // 起動用ロックの取得中に更新が始まった場合も、利用者データを開く前に停止する。
-    if (QFileInfo::exists(updateLockPath) || !instanceLock.tryLock(0) || QFileInfo::exists(updateLockPath))
+    const QString root = QCoreApplication::applicationDirPath();
+    SharedSession::Running session(root);
+    QList<SharedSession::Record> blockers;
+    QString error;
+    while (!session.start(&blockers, &error))
     {
-        QMessageBox::warning(nullptr, "起動できません", "同じ保存先のTimeTableが既に起動中、更新中、または起動用ロックを作成できません。先に開いたアプリを確認してください。");
-        return 1;
+        session.finish();
+        if (!confirmSessionRecovery(root, blockers, error)) return 1;
+        // 解除できても、利用者データを読む前に通常の取得手順をやり直す。
+        error.clear();
     }
     registerScheduleFileAssociation();
 
@@ -142,7 +186,22 @@ int main(int argc, char *argv[])
             break;
         }
     }
-    MainWindow w(startupScheduleFilePath());
-    w.show();
-    return QCoreApplication::exec();
+    int result = 0;
+    {
+        MainWindow w(startupScheduleFilePath());
+        QObject::connect(&w, &MainWindow::closeCancelled, &w, [&session] { session.notifyCloseCancelled(); });
+        session.monitor([&w](const QString &heartbeatError, const QList<SharedSession::Record> &newConflicts) {
+            if (!heartbeatError.isEmpty())
+                showSessionWarning(&w, "共有起動状態を更新できません。同期先への接続と書き込み権限を確認してください。再試行を続けます。", heartbeatError);
+            if (!newConflicts.isEmpty())
+                showSessionWarning(&w, "同じ実行フォルダーで別の起動・更新の記録を検出しました。同時編集や更新でデータが競合する可能性があります。他のPCの利用状況を確認してください。",
+                                   SharedSession::describe(newConflicts));
+        });
+        w.show();
+        result = QCoreApplication::exec();
+        // 保存確認で閉じる操作がキャンセルされた場合は、ここには到達しない。
+    }
+    if (!session.finish())
+        QMessageBox::warning(nullptr, "起動状態を解除できません", "起動状態ファイルを削除できませんでした。同期先とREADMEの解除手順を確認してください。");
+    return result;
 }

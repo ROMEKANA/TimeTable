@@ -68,16 +68,65 @@ function Get-DeploymentTarget([string]$root, [string]$relative) {
     return $item
 }
 
-function Assert-ProductionIdle([string]$root) {
-    if (Get-DeploymentItem (Join-Path $root '.timetable.lock')) {
-        throw '起動用ロックがあります。塾側と開発PCでTimeTableが終了していることを確認してください。'
-    }
+function Get-ProductionProcesses([string]$root) {
     foreach ($process in (Get-Process -Name TimeTable, TimeTableUpdater -ErrorAction SilentlyContinue)) {
         $processPath = $process.Path
-        if (!$processPath -or [IO.Path]::GetDirectoryName($processPath) -eq $root) {
-            throw "このPCでTimeTableまたはUpdaterが起動中です。配布先を使用していないことを確認し、アプリを閉じてください。 PID $($process.Id)"
+        if (!$processPath -and !$process.HasExited) { throw "TimeTableの実行場所を確認できません。 PID $($process.Id)" }
+        if ($processPath -and [IO.Path]::GetDirectoryName($processPath) -eq $root) { $process }
+    }
+}
+
+function Assert-ProductionIdle([string]$root, $lease, $closingApp, $parentUpdater) {
+    $notes = [Collections.Generic.List[string]]::new()
+    # 同じPCの既知のTimeTableだけを、Updaterの正常終了待ちの間に限って許可する。
+    $closingId = if ($closingApp -and !$closingApp.HasExited) { $closingApp.Id } else { 0 }
+    $parentId = if ($parentUpdater -and !$parentUpdater.HasExited) { $parentUpdater.Id } else { 0 }
+    $lock = Get-InstanceLock $root
+    if ($lock -and !($closingId -and $lock.Hostname -ieq $env:COMPUTERNAME -and $lock.ProcessId -eq $closingId)) {
+        $notes.Add("起動用ロック: $(Format-SessionConflict $lock)")
+    }
+    $marker = Get-DeploymentItem (Join-Path $root $updateLockName)
+    if (!$lease -and $marker) { $notes.Add("更新ロックを作成できません。 $($marker.FullName)") }
+    if ($lease -and (!$marker -or (Read-SessionFile $lease.LockPath) -cne $lease.Marker -or $lease.Shared.Error)) {
+        $notes.Add("自分の更新状態を維持できません。 $($lease.Shared.Error)")
+    }
+    $sawOwnSession = $false
+    $sawClosingApp = $false
+    foreach ($record in (Get-SharedSessions $root)) {
+        if ($lease -and $record.Path -ceq $lease.Path -and $record.Active -and $record.SessionId -ceq $lease.Record.sessionId -and
+            $record.ProcessId -eq $PID -and $record.Hostname -ieq $env:COMPUTERNAME) {
+            $sawOwnSession = $true
+            continue
+        }
+        if ($closingId -and !$sawClosingApp -and $record.Active -and $record.Status -ceq 'running' -and
+            $record.Hostname -ieq $env:COMPUTERNAME -and $record.ProcessId -eq $closingId) {
+            $sawClosingApp = $true
+            continue
+        }
+        $notes.Add((Format-SessionConflict $record))
+    }
+    if ($lease -and !$sawOwnSession) { $notes.Add("自分の更新状態を確認できません。 $($lease.Path)") }
+    foreach ($process in (Get-ProductionProcesses $root)) {
+        if ($process.Id -ne $closingId -and $process.Id -ne $parentId -and !$process.HasExited) {
+            $notes.Add("このPCで $($process.ProcessName) が起動中です。 PID $($process.Id)")
         }
     }
+    if ($notes.Count) {
+        throw ($notes -join [Environment]::NewLine)
+    }
+}
+
+# 同じパスの別フォルダーや、配布先の親にあるDriveマウントの差し替えを検出する。
+function Get-DeploymentRootStamp([string]$root) {
+    $item = Get-DeploymentItem $root
+    if (!$item -or !$item.PSIsContainer) { throw "配布先を確認できません。 $root" }
+    $stamp = @($item.CreationTimeUtc.Ticks)
+    for ($parent = $item.Parent; $parent -and $parent.Parent; $parent = $parent.Parent) {
+        $ancestor = Get-DeploymentItem $parent.FullName -AllowVolumeMount
+        if (!$ancestor -or !$ancestor.PSIsContainer) { throw "配布先の親を確認できません。 $($parent.FullName)" }
+        if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) { $stamp += Get-DeploymentMountVolume $parent.FullName }
+    }
+    return $stamp -join '|'
 }
 
 function Get-InstalledVersion([string]$exe) {
@@ -96,7 +145,7 @@ function New-DeploymentPlan([string]$root, $files) {
 }
 
 # 置き換え前に同じドライブへ書き込み、コピーとSHA256照合に成功したファイルを切り替える。
-function Set-DeploymentFile([string]$source, [string]$target, [string]$temporary, [string]$hash, [bool]$replace) {
+function Set-DeploymentFile([string]$source, [string]$target, [string]$temporary, [string]$hash, [bool]$replace, [scriptblock]$beforeSwitch) {
     $input = [IO.File]::OpenRead($source)
     try {
         $output = [IO.File]::Open($temporary, 'CreateNew', 'Write', 'None')
@@ -105,6 +154,7 @@ function Set-DeploymentFile([string]$source, [string]$target, [string]$temporary
         $input.Dispose()
     }
     if ((Get-PackageHash $temporary) -ne $hash) { throw "一時ファイルのSHA256が一致しません。 $target" }
+    if ($beforeSwitch) { & $beforeSwitch }
     if ($replace) {
         [IO.File]::Replace($temporary, $target, [NullString]::Value)
     } else {
@@ -112,9 +162,8 @@ function Set-DeploymentFile([string]$source, [string]$target, [string]$temporary
     }
 }
 
-function Invoke-DeploymentChanges([string]$root, [string]$projectRoot, [string]$work, $plan, [hashtable]$state) {
+function Invoke-DeploymentChanges([string]$root, [string]$projectRoot, [string]$work, $plan, [hashtable]$state, $lease, [string]$rootStamp) {
     $changes = @($plan | Where-Object { $_.Before -ne $_.Hash })
-    $lockFile = Join-Path $root '.timetable-update.lock'
     $transaction = [IO.Path]::GetFileName($work)
     $temporary = Join-Path $root ".timetable-deploy-$transaction.tmp"
     $backup = Join-Path $work 'original-app'
@@ -122,20 +171,10 @@ function Invoke-DeploymentChanges([string]$root, [string]$projectRoot, [string]$
     $attempted = [Collections.Generic.List[object]]::new()
     $created = [Collections.Generic.List[string]]::new()
     $missing = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $committed = $false
-
-    # Updaterと共通のマーカーを排他的に作る。既存のマーカーは回収しない。
-    $null = Get-ProductionRoot $root $projectRoot
     try {
-        $lock = [IO.File]::Open($lockFile, 'CreateNew', 'Write', 'None')
-    } catch {
-        throw "更新ロックを作成できません。更新中・前回の異常終了・配布先の書き込み権限を確認してください。 $lockFile / $($_.Exception.Message)"
-    }
-    try {
-        $marker = [Text.Encoding]::UTF8.GetBytes("TimeTable local deployment $transaction")
-        $lock.Write($marker, 0, $marker.Length)
-        $lock.Flush($true)
-        Assert-ProductionIdle $root
+        $null = Get-ProductionRoot $root $projectRoot
+        if ((Get-DeploymentRootStamp $root) -cne $rootStamp) { throw '確認後に配布先フォルダーが変わりました。' }
+        Assert-ProductionIdle $root $lease
 
         # 承認済みの比較結果を再確認し、上書き対象をすべて退避してから更新を始める。
         foreach ($item in $plan) {
@@ -166,7 +205,8 @@ function Invoke-DeploymentChanges([string]$root, [string]$projectRoot, [string]$
         try { $journalStream.Flush($true) } finally { $journalStream.Dispose() }
         $state.KeepWork = $true
         Write-Host "更新前の確認・退避完了。復旧情報 $journal"
-        Assert-ProductionIdle $root
+        if ((Get-DeploymentRootStamp $root) -cne $rootStamp) { throw '退避中に配布先フォルダーが変わりました。' }
+        Assert-ProductionIdle $root $lease
 
         foreach ($directory in $directories) {
             if (Get-DeploymentItem $directory) { throw "比較後に配布先のフォルダーが追加されました。 $directory" }
@@ -174,24 +214,42 @@ function Invoke-DeploymentChanges([string]$root, [string]$projectRoot, [string]$
             $created.Add($directory)
         }
         foreach ($item in $changes) {
+            Assert-ProductionIdle $root $lease
             $target = Join-Path $root $item.Path
             $existing = Get-DeploymentTarget $root $item.Path
             $current = if ($existing) { Get-PackageHash $target }
             if ($current -ne $item.Before) { throw "更新直前に配布先の内容が変わりました。 $target" }
             $attempted.Add($item)
-            Set-DeploymentFile (Join-Path "$work/extract" $item.Path) $target $temporary $item.Hash ([bool]$item.Before)
+            Set-DeploymentFile (Join-Path "$work/extract" $item.Path) $target $temporary $item.Hash ([bool]$item.Before) {
+                if ((Get-DeploymentRootStamp $root) -cne $rootStamp) { throw '更新直前に配布先フォルダーが変わりました。' }
+                Assert-ProductionIdle $root $lease
+                $existing = Get-DeploymentTarget $root $item.Path
+                $current = if ($existing) { Get-PackageHash $target }
+                if ($current -ne $item.Before) { throw "更新直前に配布先の内容が変わりました。 $target" }
+            }
         }
         foreach ($item in $plan) {
             $existing = Get-DeploymentTarget $root $item.Path
             if (!$existing -or (Get-PackageHash $existing.FullName) -ne $item.Hash) { throw "更新後のSHA256が一致しません。 $($item.Path)" }
         }
-        $committed = $true
+        Assert-ProductionIdle $root $lease
         $state.KeepWork = $false
     } catch {
         $failure = $_.Exception.Message
         $rollbackErrors = [Collections.Generic.List[string]]::new()
+        if ($attempted.Count -or $created.Count) {
+            try {
+                if ((Get-DeploymentRootStamp $root) -cne $rootStamp) { throw '配布先フォルダーが更新開始時と異なります。' }
+            } catch {
+                $state.KeepWork = $true
+                throw "配布先を確認できず、自動復旧に失敗しました。$failure`n更新ロックを保持します。復旧情報 $journal / 退避先 $backup"
+            }
+        }
         # 一時ファイルを片付け、試行済みの置換だけを逆順で元に戻す。
-        try { [IO.File]::Delete($temporary) } catch { $rollbackErrors.Add($_.Exception.Message) }
+        # 比較・退避中の失敗では、この処理でまだ一時ファイルは作っていない。
+        if ($attempted.Count) {
+            try { [IO.File]::Delete($temporary) } catch { $rollbackErrors.Add($_.Exception.Message) }
+        }
         for ($i = $attempted.Count - 1; $i -ge 0; $i--) {
             $item = $attempted[$i]
             try {
@@ -222,17 +280,5 @@ function Invoke-DeploymentChanges([string]$root, [string]$projectRoot, [string]$
         }
         if ($attempted.Count -or $created.Count) { throw "更新失敗。変更をロールバックしました。 $failure" }
         throw "更新前に中止しました。アプリ配布ファイルの変更は0件です。 $failure"
-    } finally {
-        $lock.Dispose()
-        if (!$state.KeepWork) {
-            try {
-                [IO.File]::Delete($lockFile)
-            } catch {
-                $state.KeepWork = $true
-                if ($committed) { Write-Warning '配布ファイルの書き込みと検証は完了しました。' }
-                Write-Warning "更新ロックを削除できません。 $lockFile / 復旧情報 $journal / $($_.Exception.Message)"
-                if ($committed) { throw '更新ロックが残っています。同期後の起動前に復旧手順を確認してください。' }
-            }
-        }
     }
 }

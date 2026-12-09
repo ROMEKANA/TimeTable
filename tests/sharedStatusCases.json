@@ -1,0 +1,15 @@
+[
+  { "name": "running", "ageSeconds": 0, "active": true },
+  { "name": "before-five-minutes", "ageSeconds": 298, "active": true },
+  { "name": "after-five-minutes", "ageSeconds": 302, "active": false },
+  { "name": "minor-clock-skew", "ageSeconds": -58, "active": true },
+  { "name": "future-clock", "ageSeconds": -62, "active": false },
+  { "name": "updater", "ageSeconds": 0, "fields": { "status": "updating", "updateMethod": "updater", "targetVersion": "0.3.50" }, "active": true },
+  { "name": "unknown-update-method", "ageSeconds": 0, "fields": { "status": "updating", "updateMethod": "unknown", "targetVersion": "0.3.50" }, "active": false },
+  { "name": "unknown-schema", "ageSeconds": 0, "fields": { "schemaVersion": 2 }, "active": false },
+  { "name": "fractional-pid", "ageSeconds": 0, "fields": { "pid": 123.5 }, "active": false },
+  { "name": "missing-host", "ageSeconds": 0, "fields": { "hostname": " " }, "active": false },
+  { "name": "invalid-date", "ageSeconds": 0, "fields": { "startedAt": "2026-02-30T00:00:00Z" }, "active": false },
+  { "name": "sync-conflict", "ageSeconds": 0, "rename": "conflict.json", "active": false },
+  { "name": "broken-json", "ageSeconds": 0, "contents": "{", "active": false }
+]
