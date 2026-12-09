@@ -104,7 +104,7 @@ function Set-DeploymentFile([string]$source, [string]$target, [string]$temporary
     if ($fixture.FailRollback -and !$beforeSwitch) { throw 'Injected updater rollback failure' }
     & $originalWrite @PSBoundParameters
 }
-function Initialize-Update([string]$name, [switch]$Legacy, [switch]$Remote, [switch]$BadZip) {
+function Initialize-Update([string]$name, [switch]$NoRunningRecord, [switch]$Remote, [switch]$BadZip) {
     $fixture.Clear()
     $fixture.Root = Join-Path $testRoot "$name/app"
     $fixture.Work = Join-Path $testRoot "$name/work"
@@ -114,13 +114,14 @@ function Initialize-Update([string]$name, [switch]$Legacy, [switch]$Remote, [swi
     $fixture.AppStatus = $null
     $fixture.Cancel = $false
     $fixture.Restarted = $false
+    $fixture.WrongVersion = $false
     $fixture.Fail = $false
     $fixture.FailRollback = $false
     $fixture.Protected = @('data/master.json', 'schedules/week.schedule', 'backups/original.json', 'settings.ini', 'custom.pdf')
     foreach ($file in (Get-RequiredInstalledFiles) + $fixture.Protected) { Write-TestFile (Join-Path $fixture.Root $file) 'old' }
     $hostname = if ($Remote) { 'OTHER-PC' } else { $env:COMPUTERNAME }
     Write-TestFile (Join-Path $fixture.Root $sessionLockName) ((@('123', 'TimeTable', $hostname, '') -join [char]10))
-    if (!$Legacy) {
+    if (!$NoRunningRecord) {
         $id = [Guid]::NewGuid().ToString()
         $now = [datetime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")
         $fixture.AppStatus = Join-Path $fixture.Root ".timetable-status/running-$id.json"
@@ -131,7 +132,7 @@ function Initialize-Update([string]$name, [switch]$Legacy, [switch]$Remote, [swi
     $fixture.Zip = Join-Path $fixture.Work 'update.zip'
     $zip = [IO.Compression.ZipFile]::Open($fixture.Zip, 'Create')
     try {
-        $names = Get-RequiredInstalledFiles
+        $names = (Get-CoreReleaseFiles) + @('qpdf12.3.2/bin/qpdf.exe', 'qpdf12.3.2/bin/qpdf30.dll', 'qpdf12.3.2/license.txt')
         if ($BadZip) { $names += '.timetable-status/other.dll' }
         foreach ($file in $names) {
             $writer = [IO.StreamWriter]::new($zip.CreateEntry($file).Open())
@@ -139,12 +140,18 @@ function Initialize-Update([string]$name, [switch]$Legacy, [switch]$Remote, [swi
         }
     } finally { $zip.Dispose() }
 }
-function Invoke-TestUpdate {
-    Invoke-GitHubUpdate $fixture.Root $fixture.Zip $fixture.Parent.Id '0.3.50' '0.3.51' (Get-PackageHash $fixture.Zip)
+# 実行ファイルの版情報だけを模擬し、ZIPのSHA256と置換処理は実ファイルを使う。
+function Get-InstalledVersion([string]$exe) {
+    if ($fixture.WrongVersion -and $exe.EndsWith('TimeTableUpdater.exe')) { return '0.4.01' }
+    return '0.4.08'
 }
 
-foreach ($legacy in @($false, $true)) {
-    Initialize-Update "success-$legacy" -Legacy:$legacy
+function Invoke-TestUpdate([string]$target = '0.4.08', [string]$hash = (Get-PackageHash $fixture.Zip)) {
+    Invoke-GitHubUpdate $fixture.Root $fixture.Zip $fixture.Parent.Id '0.4.00' $target $hash
+}
+
+foreach ($noRecord in @($false, $true)) {
+    Initialize-Update "success-$noRecord" -NoRunningRecord:$noRecord
     Invoke-TestUpdate
     Assert-Update $fixture.Restarted 'Updater did not restart the application'
     Assert-Update (([IO.File]::ReadAllText((Join-Path $fixture.Root 'TimeTable.exe'))) -eq 'new') 'Application was not updated'
@@ -157,7 +164,7 @@ $fixture.Cancel = $true
 Assert-UpdateFailure { Invoke-TestUpdate } '終了がキャンセルされた'
 Assert-Update (!$fixture.Restarted -and [IO.File]::Exists($fixture.AppStatus)) 'Cancelled close removed the running record'
 Assert-Update (![IO.File]::Exists((Join-Path $fixture.Root $updateLockName))) 'Cancelled close retained update lock'
-Initialize-Update 'cancel-old' -Legacy
+Initialize-Update 'cancel-old' -NoRunningRecord
 $fixture.Cancel = $true
 Assert-UpdateFailure { Invoke-TestUpdate } 'TimeTableが終了しなかった'
 Assert-Update (![IO.File]::Exists((Join-Path $fixture.Root $updateLockName))) 'Legacy close timeout retained update lock'
@@ -174,6 +181,20 @@ finally { Stop-UpdateSession $direct }
 Initialize-Update 'bad-zip' -BadZip
 Assert-UpdateFailure { Invoke-TestUpdate } 'Forbidden ZIP entry'
 Assert-Update ($fixture.App.CloseRequests -eq 0) 'Invalid ZIP caused a close request'
+
+Initialize-Update 'unsupported-version'
+Assert-UpdateFailure { Invoke-TestUpdate '0.3.51' } 'v0.4.00 以降'
+Assert-UpdateFailure { Invoke-TestUpdate '0.4.00' } 'より新しい'
+Assert-Update ($fixture.App.CloseRequests -eq 0) 'Invalid version caused a close request'
+
+Initialize-Update 'bad-hash'
+Assert-UpdateFailure { Invoke-TestUpdate -hash ('0' * 64) } 'SHA256'
+Assert-Update ($fixture.App.CloseRequests -eq 0) 'Incorrect hash caused a close request'
+
+Initialize-Update 'mixed-version'
+$fixture.WrongVersion = $true
+Assert-UpdateFailure { Invoke-TestUpdate } 'TimeTableUpdater.exe'
+Assert-Update ($fixture.App.CloseRequests -eq 0) 'Mixed executable versions caused a close request'
 
 Initialize-Update 'rollback'
 $fixture.Fail = $true

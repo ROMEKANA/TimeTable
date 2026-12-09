@@ -45,24 +45,16 @@ constexpr const char *kLatestReleaseApiUrl =
 constexpr const char *kReleasesPageUrl =
     "https://github.com/ROMEKANA/TimeTable/releases";
 
-// リリースタグから比較可能なバージョン番号を取得する
-QVersionNumber versionFromTag(QString tag)
+// 表示用の文字列は保持し、比較するときだけ各要素を数値として扱う。
+QVersionNumber releaseVersion(const QString &text)
 {
-    tag = tag.trimmed();
-
-    if (tag.startsWith('v', Qt::CaseInsensitive))
+    const QVersionNumber version = QVersionNumber::fromString(text);
+    if (version.segmentCount() != 3 || version.majorVersion() > 65535 ||
+        version.minorVersion() > 65535 || version.microVersion() > 65535)
     {
-        tag.remove(0, 1);
+        return {};
     }
-
-    const int suffixIndex = tag.indexOf('-');
-
-    if (suffixIndex >= 0)
-    {
-        tag = tag.left(suffixIndex);
-    }
-
-    return QVersionNumber::fromString(tag).normalized();
+    return version.normalized();
 }
 
 // ISO形式の公開日時をローカル日時の表示文字列へ変換する
@@ -256,33 +248,26 @@ private:
         const QJsonArray assets = release.value("assets").toArray();
 
         latestTagName = tagName;
-        static const QRegularExpression releaseTag(R"(\Av?([0-9]+\.[0-9]+\.[0-9]+)\z)");
+        static const QRegularExpression releaseTag(
+            R"(\Av?((?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:[0-9]{1,2}|[1-9][0-9]{2,4}))\z)");
         latestVersionText = releaseTag.match(tagName).captured(1);
         latestReleasePageUrl = QUrl(htmlUrl);
         releasePageButton->setEnabled(validReleaseUrl(latestReleasePageUrl));
 
-        const QVersionNumber currentVersion = versionFromTag(kCurrentVersion);
-        const QVersionNumber latestVersion = versionFromTag(tagName);
+        const QVersionNumber currentVersion = releaseVersion(kCurrentVersion);
+        const QVersionNumber latestVersion = releaseVersion(latestVersionText);
         const int comparison = QVersionNumber::compare(latestVersion, currentVersion);
 
+        // 配布名にもタグと同じバージョン表記が使われる。
+        const QString expectedAssetName = QString("TimeTable-v%1-win64.zip").arg(latestVersionText);
         QJsonObject selectedAsset;
-
         for (const QJsonValue &assetValue : assets)
         {
             const QJsonObject asset = assetValue.toObject();
-            const QString assetName = asset.value("name").toString().trimmed();
-            const QString downloadUrl =
-                asset.value("browser_download_url").toString().trimmed();
-
-            if (downloadUrl.isEmpty() || !assetName.endsWith(".zip", Qt::CaseInsensitive))
+            if (asset.value("name").toString() == expectedAssetName &&
+                validReleaseUrl(QUrl(asset.value("browser_download_url").toString())))
             {
-                continue;
-            }
-
-            selectedAsset = asset;
-
-            if (assetName.contains("win64", Qt::CaseInsensitive))
-            {
+                selectedAsset = asset;
                 break;
             }
         }
@@ -306,6 +291,10 @@ private:
                 QString("新しいバージョンがあります: %1 -> %2")
                     .arg(kCurrentVersion, tagName));
             updateButton->setEnabled(validReleaseUrl(latestDownloadUrl));
+        }
+        else if (comparison < 0)
+        {
+            statusLabel->setText(QString("現在のバージョンは公開版より新しいです: %1").arg(kCurrentVersion));
         }
         else
         {

@@ -6,10 +6,9 @@ $testParent = [IO.Path]::GetTempPath().TrimEnd('\')
 $testRoot = Join-Path $testParent ('td-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($testRoot) | Out-Null
 $checks = @{ Count = 0 }
-$console = @{ VersionAllowed = $true; Confirmed = 0; Version = [version]'0.3.49'; Fail = ''; FailRollback = $false
+$console = @{ VersionAllowed = $true; Confirmed = 0; Version = '0.3.51'; ArchiveVersion = ''; Fail = ''; FailRollback = $false
     AfterIdleCheck = $null; OnWrite = $null }
 $originalWrite = ${function:Set-DeploymentFile}
-$originalVersion = ${function:Get-InstalledVersion}
 $originalIdleCheck = ${function:Assert-ProductionIdle}
 
 function Assert-Deploy([bool]$condition, [string]$message) {
@@ -63,12 +62,12 @@ function Assert-ProductionIdle([string]$root, $lease, $closingApp, $parentUpdate
 }
 
 function Get-InstalledVersion([string]$exe) {
-    if ($exe -like '*\extract\*') { return (& $originalVersion $exe) }
+    if ($exe -like '*\extract\*') { return $console.ArchiveVersion }
     return $console.Version
 }
 
-function Confirm-DeploymentVersion([version]$version, [version]$installed) {
-    if (!$installed -or $version -lt $installed) {
+function Confirm-DeploymentVersion([string]$version, [string]$installed) {
+    if (!$installed -or [version]$version -lt [version]$installed) {
         $console.Confirmed++
         return $console.VersionAllowed
     }
@@ -88,26 +87,23 @@ function Write-FixtureFile([string]$root, [string]$relative, [string]$data) {
     [IO.File]::WriteAllText($path, $data)
 }
 
-$protected = @('data/manual.md', 'data/master.json', 'schedules/week.schedule', 'backups/old.json',
+$protected = @('data/manual.md', 'defaults/manual.md', 'TimeTable_ja_JP.qm', 'data/master.json', 'schedules/week.schedule', 'backups/old.json',
     'schedulePDF/old.pdf', 'guidanceReportPDF/old.pdf', 'salaryPDF/old.pdf', 'settings.ini', 'archive/custom.pdf', 'Qt6Unused.dll')
 $payload = [ordered]@{}
 foreach ($file in (Get-CoreReleaseFiles) + @('qpdf12.3.2/bin/qpdf.exe', 'qpdf12.3.2/bin/qpdf30.dll', 'qpdf12.3.2/license.txt')) {
     $payload[$file] = 'new'
 }
 $payload['Qt6Core.dll'] = 'same'
-$payload['defaults/manual.md'] = 'new manual'
 $payload['plugins/extra/new.dll'] = 'new dll'
 
-function New-TestZip([string]$folder, [string]$version, [string]$extra, [switch]$Legacy) {
+function New-TestZip([string]$folder, [string]$version, [string]$extra, [string]$metadataVersion = $version) {
     [IO.Directory]::CreateDirectory($folder) | Out-Null
     $path = Join-Path $folder "TimeTable-v$version-win64.zip"
     $zip = [IO.Compression.ZipFile]::Open($path, 'Create')
     try {
         $entries = [ordered]@{}
-        foreach ($name in $payload.Keys) { $entries[$name] = if ($Legacy) { 'legacy-' + $payload[$name] } else { $payload[$name] } }
-        if (!$Legacy) {
-            $entries['timetable-release.json'] = @{ Version = $version; Commit = 'a' * 40; Dirty = $false } | ConvertTo-Json -Compress
-        }
+        foreach ($name in $payload.Keys) { $entries[$name] = $payload[$name] }
+        $entries['timetable-release.json'] = @{ Version = $metadataVersion; Commit = 'a' * 40; Dirty = $false } | ConvertTo-Json -Compress
         if ($extra) { $entries[$extra] = 'fixture' }
         foreach ($name in $entries.Keys) {
             $writer = [IO.StreamWriter]::new($zip.CreateEntry($name).Open())
@@ -116,7 +112,7 @@ function New-TestZip([string]$folder, [string]$version, [string]$extra, [switch]
     } finally {
         $zip.Dispose()
     }
-    if (!$Legacy) { [IO.File]::WriteAllText("$path.sha256", "$(Get-PackageHash $path)  $([IO.Path]::GetFileName($path))`n") }
+    [IO.File]::WriteAllText("$path.sha256", "$(Get-PackageHash $path)  $([IO.Path]::GetFileName($path))`n")
     return $path
 }
 
@@ -124,13 +120,14 @@ function New-DeployFixture([string]$name) {
     $root = Join-Path $testRoot "$name/install"
     $work = Join-Path $testRoot "$name/work"
     [IO.Directory]::CreateDirectory($work) | Out-Null
-    foreach ($file in (Get-RequiredInstalledFiles) + @('defaults/manual.md') + $protected) { Write-FixtureFile $root $file 'old' }
+    foreach ($file in (Get-RequiredInstalledFiles) + $protected) { Write-FixtureFile $root $file 'old' }
     Write-FixtureFile $root 'Qt6Core.dll' 'same'
     $root = Get-ProductionRoot $root $project
     return @{ Root = $root; RootStamp = (Get-DeploymentRootStamp $root); Work = $work; State = @{ KeepWork = $false } }
 }
 
 function Invoke-Fixture($fixture, [string]$archive, [switch]$DryRun) {
+    $console.ArchiveVersion = [IO.Path]::GetFileName($archive) -replace '^TimeTable-v(.+)-win64\.zip$', '$1'
     Invoke-ProductionDeployment $fixture.Root $project $fixture.Work $archive -rootStamp $fixture.RootStamp -DryRun:$DryRun -state $fixture.State
 }
 
@@ -228,11 +225,11 @@ try {
 foreach ($extra in @('../escape.dll', 'platforms/con.dll', 'a.dll:stream', 'data/custom.dll', 'salaryPDF/pay.dll', 'config.json',
     'Qt6Core.dll/alias.dll', 'PLATFORMS/other.dll', '.timetable.lock', '.timetable-update.lock', '.timetable.lock/other.dll',
     '.timetable-update.lock/other.dll', '.timetable.lock.rmlock/other.dll', '.timetable-deploy-fixture.tmp/other.dll',
-    '.timetable-status/', '.timetable-status/other.dll', '.timetable-status/running-test.json')) {
-    $badZip = New-TestZip (Join-Path $testRoot ([Guid]::NewGuid().ToString('N'))) '0.3.48' $extra
+    '.timetable-status/', '.timetable-status/other.dll', '.timetable-status/running-test.json', 'defaults/manual.md', 'TimeTable_ja_JP.qm')) {
+    $badZip = New-TestZip (Join-Path $testRoot ([Guid]::NewGuid().ToString('N'))) '0.4.08' $extra
     Assert-DeployFailure { Read-ReleaseArchive $badZip -CheckChecksum } 'ZIP'
 }
-$badSum = New-TestZip (Join-Path $testRoot 'bad-checksum') '0.3.48'
+$badSum = New-TestZip (Join-Path $testRoot 'bad-checksum') '0.4.08'
 [IO.File]::WriteAllText("$badSum.sha256", '0' * 64)
 Assert-DeployFailure { Read-ReleaseArchive $badSum -CheckChecksum } 'ZIP SHA256 mismatch'
 
@@ -288,7 +285,7 @@ $console.OnWrite = {
 }
 Assert-DeployFailure { Invoke-Fixture $during $zip } '変更をロールバックしました'
 $console.OnWrite = $null
-Assert-Deploy (([IO.File]::ReadAllText((Join-Path $during.Root 'defaults/manual.md'))) -eq 'old') 'Late conflict did not roll back the update'
+Assert-Deploy (!(Test-Path -LiteralPath (Join-Path $during.Root 'plugins/extra/new.dll'))) 'Late conflict did not roll back the update'
 Assert-Deploy (@(Get-SharedSessions $during.Root | Where-Object Hostname -eq 'OTHER-PC').Count -eq 1) 'Rollback removed the other session'
 
 $changed = New-DeployFixture 'changed'
@@ -318,22 +315,34 @@ Assert-Deploy ((Get-PackageHash (Join-Path $journal.Backup 'TimeTableUpdater.exe
 $console.Fail = ''
 $console.FailRollback = $false
 
-$legacy = New-TestZip (Join-Path $testRoot 'legacy') '0.3.29' 'CMakeCache.txt.prev' -Legacy
-$downgrade = New-DeployFixture 'downgrade'
+$oldZip = New-TestZip (Join-Path $testRoot 'old') '0.3.51'
+$oldTarget = New-DeployFixture 'rejected-downgrade'
+$console.Version = '0.4.00'
+Assert-DeployFailure { Invoke-Fixture $oldTarget $oldZip } 'v0.4.00 以降'
+Assert-Unchanged $oldTarget
+Assert-Deploy (!(Test-Path -LiteralPath (Join-Path $oldTarget.Work 'extract'))) 'Unsupported ZIP was extracted'
+
+$renamedZip = New-TestZip (Join-Path $testRoot 'renamed') '0.4.08' -metadataVersion '0.3.51'
+Assert-DeployFailure { Invoke-Fixture $oldTarget $renamedZip } 'v0.4.00 以降'
+Assert-Unchanged $oldTarget
+$missingSum = New-TestZip (Join-Path $testRoot 'missing-checksum') '0.4.08'
+[IO.File]::Delete("$missingSum.sha256")
+$noChecksum = New-DeployFixture 'no-checksum'
+Assert-DeployFailure { Invoke-Fixture $noChecksum $missingSum } 'SHA256ファイル'
+Assert-Unchanged $noChecksum
+
+$lower = New-TestZip (Join-Path $testRoot 'supported-downgrade') '0.4.01'
+$console.Version = '0.4.09'
 $console.VersionAllowed = $false
-Invoke-Fixture $downgrade $legacy
-Assert-Deploy ($console.Confirmed -eq 1) 'Downgrade confirmation did not run'
+$downgrade = New-DeployFixture 'cancelled-downgrade'
+Invoke-Fixture $downgrade $lower
+Assert-Deploy ($console.Confirmed -eq 1) 'Supported downgrade did not ask for confirmation'
 Assert-Unchanged $downgrade
 $console.VersionAllowed = $true
 $downgrade = New-DeployFixture 'approved-downgrade'
-Invoke-Fixture $downgrade $legacy
-Assert-Deploy ($console.Confirmed -eq 2) 'Approved downgrade was not confirmed'
-Assert-Deploy ([IO.File]::ReadAllText((Join-Path $downgrade.Root 'TimeTable.exe')) -eq 'legacy-new') 'Saved legacy ZIP was not applied'
-Assert-Deploy (!(Test-Path -LiteralPath (Join-Path $downgrade.Root 'CMakeCache.txt.prev'))) 'Legacy development file was deployed'
-$downgrade.Work = Join-Path $testRoot 'after-downgrade'
-$console.Version = [version]'0.3.29'
-Invoke-Fixture $downgrade $zip
-Assert-Deploy (([IO.File]::ReadAllText((Join-Path $downgrade.Root 'TimeTable.exe'))) -eq 'new') 'Legacy rollback could not be upgraded again'
+Invoke-Fixture $downgrade $lower
+Assert-Deploy ($console.Confirmed -eq 2) 'Supported downgrade was not confirmed'
+Assert-Deploy ([IO.File]::ReadAllText((Join-Path $downgrade.Root 'TimeTable.exe')) -eq 'new') 'Supported saved ZIP was not applied'
 
 Write-Host "Production deployment tests passed: $($checks.Count) checks."
 # 検証が失敗した場合は確認できるように残し、成功時はこの実行の一時領域だけを片付ける。

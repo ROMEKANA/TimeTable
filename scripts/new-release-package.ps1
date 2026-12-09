@@ -13,6 +13,7 @@ Set-StrictMode -Version Latest
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $config = Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'release-config.json') | ConvertFrom-Json
 $version = Get-ReleaseVersion $projectRoot
+Assert-SupportedReleaseVersion $version
 $buildRoot = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
@@ -24,12 +25,9 @@ $stage = Join-Path $projectRoot ('build/release-stage-' + [Guid]::NewGuid().ToSt
 New-Item -ItemType Directory -Path $stage | Out-Null
 # 過去のDLL・利用者データ・起動更新の記録を引き継がず、指定した配布物だけを入れる。
 
-foreach ($name in @('TimeTable.exe', 'TimeTableUpdater.exe', 'TimeTable_ja_JP.qm')) {
+foreach ($name in @('TimeTable.exe', 'TimeTableUpdater.exe')) {
     Copy-Item -LiteralPath (Join-Path $buildRoot $name) -Destination $stage
 }
-New-Item -ItemType Directory -Path (Join-Path $stage 'defaults') | Out-Null
-Copy-Item -LiteralPath (Join-Path $projectRoot 'defaults/manual.md') -Destination (Join-Path $stage 'defaults/manual.md')
-
 $deploy = Join-Path $QtRoot 'bin/windeployqt.exe'
 foreach ($name in @('TimeTable.exe', 'TimeTableUpdater.exe')) {
     & $deploy --release --compiler-runtime (Join-Path $stage $name) | Out-Host

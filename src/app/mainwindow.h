@@ -308,7 +308,7 @@ private:
     QJsonObject manualStyleSettings;
     int manualRenderedPage = -1;
     void setupManualTab(); // マニュアルの読み込みと画面操作を接続する
-    void reloadManual(); // 編集済みのMarkdownを読み込み、成功時に目次を入れ替える
+    void loadManual(); // 内蔵マニュアルを読み込み、目次を作る
     void filterManualPages(); // メモリ上の本文を検索して目次を絞り込む
     void showManualPage(); // 選択されたページだけを描画する
     void applyManualStyle(); // 保存済み設定を表示中のマニュアルへ反映する

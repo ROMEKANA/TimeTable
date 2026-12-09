@@ -2,9 +2,6 @@
 #include "settingsdialog.h"
 #include "ui_mainwindow.h"
 
-#include <QDesktopServices>
-#include <QDir>
-#include <QFileInfo>
 #include <QMessageBox>
 #include <QScrollBar>
 #include <QSignalBlocker>
@@ -21,13 +18,7 @@ void MainWindow::setupManualTab()
     manualStyleSettings = loadMasterJson();
     connect(ui->manualTopicTree, &QTreeWidget::currentItemChanged, this, [this]() { showManualPage(); });
     connect(ui->manualSearchEdit, &QLineEdit::textChanged, this, [this]() { filterManualPages(); });
-    connect(ui->manualReloadButton, &QPushButton::clicked, this, &MainWindow::reloadManual);
     connect(ui->manualStyleButton, &QPushButton::clicked, this, [this]() { showSettingsDialog(SettingsDialog::ManualTab); });
-    connect(ui->manualOpenFolderButton, &QPushButton::clicked, this, [this]()
-    {
-        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(manualFilePath()).absolutePath())))
-            QMessageBox::warning(this, "フォルダーを開けません", manualFilePath());
-    });
     connect(ui->manualBrowser, &QTextBrowser::anchorClicked, this, [this](const QUrl &url)
     {
         if (url.scheme() != "timetable") return;
@@ -36,7 +27,7 @@ void MainWindow::setupManualTab()
         {
             for (int i = 0; i < manualPages.size(); ++i)
             {
-                if (manualPages[i].id.isEmpty() || manualPages[i].id != value) continue;
+                if (manualPages[i].id != value) continue;
                 ui->manualSearchEdit->clear();
                 for (int c = 0; c < ui->manualTopicTree->topLevelItemCount(); ++c)
                 {
@@ -69,59 +60,33 @@ void MainWindow::setupManualTab()
         else if (url.host() == "settings" && index >= 0 && index < SettingsDialog::TabCount)
             showSettingsDialog(index);
     });
-    reloadManual();
+    loadManual();
 }
 
-// 編集済みのMarkdownを読み込み、成功時に目次を入れ替える
-void MainWindow::reloadManual()
+// 内蔵マニュアルを起動時に読み込み、目次を作る。
+void MainWindow::loadManual()
 {
     QString error;
-    QVector<ManualPage> pages;
-    if (!loadManualPages(&pages, &error))
+    if (!loadManualPages(&manualPages, &error))
     {
-        ui->manualFileLabel->setText(error + "\n" + QDir::toNativeSeparators(manualFilePath()) +
-                                   (manualPages.isEmpty() ? "" : "\n直前に読み込めた内容を表示しています。"));
+        ui->manualSearchEdit->setEnabled(false);
+        ui->manualBrowser->setPlainText(error);
         return;
     }
-    QString previousId;
-    QString previousTitle;
-    QString previousCategory;
-    const QTreeWidgetItem *current = ui->manualTopicTree->currentItem();
-    if (current && current->parent())
+
+    const QSignalBlocker blocker(ui->manualTopicTree);
+    QTreeWidgetItem *category = nullptr;
+    for (int i = 0; i < manualPages.size(); ++i)
     {
-        const int index = current->data(0, Qt::UserRole).toInt();
-        if (index >= 0 && index < manualPages.size())
+        const ManualPage &page = manualPages[i];
+        if (!category || category->text(0) != page.category)
         {
-            previousId = manualPages[index].id;
-            previousTitle = manualPages[index].title;
-            previousCategory = manualPages[index].category;
+            category = new QTreeWidgetItem(ui->manualTopicTree, {page.category});
+            category->setFlags(category->flags() & ~Qt::ItemIsSelectable);
         }
+        auto *item = new QTreeWidgetItem(category, {page.title});
+        item->setData(0, Qt::UserRole, i);
     }
-    manualPages = std::move(pages);
-    manualRenderedPage = -1;
-    {
-        const QSignalBlocker blocker(ui->manualTopicTree);
-        ui->manualTopicTree->clear();
-        QTreeWidgetItem *category = nullptr;
-        QTreeWidgetItem *selected = nullptr;
-        for (int i = 0; i < manualPages.size(); ++i)
-        {
-            const ManualPage &page = manualPages[i];
-            if (!category || category->text(0) != page.category)
-            {
-                category = new QTreeWidgetItem(ui->manualTopicTree, {page.category});
-                category->setFlags(category->flags() & ~Qt::ItemIsSelectable);
-                category->setExpanded(true);
-            }
-            auto *item = new QTreeWidgetItem(category, {page.title});
-            item->setData(0, Qt::UserRole, i);
-            if ((!previousId.isEmpty() && page.id == previousId) ||
-                (previousId.isEmpty() && page.title == previousTitle && page.category == previousCategory))
-                selected = item;
-        }
-        if (selected) ui->manualTopicTree->setCurrentItem(selected);
-    }
-    ui->manualFileLabel->setText("編集できるファイル：" + QDir::toNativeSeparators(manualFilePath()));
     filterManualPages();
 }
 

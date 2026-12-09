@@ -1,0 +1,89 @@
+{
+  "categories": [
+    {
+      "title": "講師向け",
+      "pages": [
+        {
+          "id": "teacher-flow",
+          "title": "授業日の基本フロー",
+          "file": "teacher/flow.md"
+        },
+        {
+          "id": "teacher-memo",
+          "title": "時間割の見方と授業メモ",
+          "file": "teacher/schedule-memo.md"
+        },
+        {
+          "id": "teacher-output",
+          "title": "予定表と指導報告書",
+          "file": "teacher/output.md"
+        }
+      ]
+    },
+    {
+      "title": "管理者向け",
+      "pages": [
+        {
+          "id": "admin-start",
+          "title": "初回設定とおすすめの順番",
+          "file": "admin/getting-started.md"
+        },
+        {
+          "id": "admin-master",
+          "title": "生徒・講師・学校の登録",
+          "file": "admin/master-data.md"
+        },
+        {
+          "id": "admin-schedule",
+          "title": "時間割の作成・編集・週コピー",
+          "file": "admin/schedule.md"
+        },
+        {
+          "id": "admin-student-schedule",
+          "title": "生徒予定表の一括出力と送信管理",
+          "file": "admin/student-schedule.md"
+        },
+        {
+          "id": "admin-output",
+          "title": "印刷・PDF・予定表・給与",
+          "file": "admin/output.md"
+        },
+        {
+          "id": "admin-guidance-pdf",
+          "title": "スキャン済み指導報告書PDFの整理",
+          "file": "admin/guidance-pdf.md"
+        },
+        {
+          "id": "admin-data",
+          "title": "データの場所・保存・バックアップ",
+          "file": "admin/backup.md"
+        }
+      ]
+    },
+    {
+      "title": "困ったとき（Q&A）",
+      "pages": [
+        {
+          "id": "qa-edit-save",
+          "title": "編集・保存で困ったとき",
+          "file": "qa/edit-save.md"
+        },
+        {
+          "id": "qa-output",
+          "title": "印刷・PDFで困ったとき",
+          "file": "qa/print-pdf.md"
+        },
+        {
+          "id": "qa-data",
+          "title": "データ・復旧で困ったとき",
+          "file": "qa/recovery.md"
+        },
+        {
+          "id": "quick-reference",
+          "title": "画面とショートカット早見表",
+          "file": "qa/shortcuts.md"
+        }
+      ]
+    }
+  ]
+}

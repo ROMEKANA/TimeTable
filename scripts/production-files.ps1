@@ -131,8 +131,18 @@ function Get-DeploymentRootStamp([string]$root) {
 
 function Get-InstalledVersion([string]$exe) {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
-    if ($info.ProductName -eq 'TimeTable' -and $info.ProductVersion -match '^[0-9]+\.[0-9]+\.[0-9]+$') {
-        return [version]$info.ProductVersion
+    if ($info.ProductName -eq 'TimeTable' -and $info.ProductVersion -cmatch "\A$releaseVersionPattern\z") {
+        try { $null = ConvertTo-ReleaseVersion $info.ProductVersion } catch { return }
+        return $info.ProductVersion
+    }
+}
+
+# ZIPの改名や実行ファイルの混在を検出するため、両方の製品バージョンを照合する。
+function Assert-ReleaseExecutableVersions([string]$extract, [string]$version) {
+    foreach ($name in @('TimeTable.exe', 'TimeTableUpdater.exe')) {
+        if ((Get-InstalledVersion (Join-Path $extract $name)) -cne $version) {
+            throw "ZIPのバージョンと $name の製品バージョンが一致しません。 v$version"
+        }
     }
 }
 

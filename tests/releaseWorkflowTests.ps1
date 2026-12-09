@@ -62,14 +62,14 @@ Assert-ReleaseCheck ($downloadState.Extracts -eq 2) 'Unverified Qt archive must 
 
 # 別のプロジェクトと擬似windeployqtを作り、過去ビルドの残骸を意図的に混ぜる。
 $fixture = Join-Path $testRoot 'fixture'
-foreach ($directory in @('scripts', 'defaults', 'old-build/data', 'old-build/platforms', 'qt/bin', 'qpdf/bin', 'qpdf/share/doc/qpdf/manual-html/_sources')) {
+foreach ($directory in @('scripts', 'old-build/defaults', 'old-build/data', 'old-build/platforms', 'qt/bin', 'qpdf/bin', 'qpdf/share/doc/qpdf/manual-html/_sources')) {
     New-Item -ItemType Directory -Path (Join-Path $fixture $directory) -Force | Out-Null
 }
 Copy-Item -LiteralPath (Join-Path $projectRoot 'scripts/new-release-package.ps1') -Destination (Join-Path $fixture 'scripts')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'scripts/release-package.ps1') -Destination (Join-Path $fixture 'scripts')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'release-config.json') -Destination $fixture
 Copy-Item -LiteralPath (Join-Path $projectRoot 'CMakeLists.txt') -Destination $fixture
-foreach ($file in @('defaults/manual.md', 'old-build/TimeTable.exe', 'old-build/TimeTableUpdater.exe', 'old-build/TimeTable_ja_JP.qm',
+foreach ($file in @('old-build/defaults/manual.md', 'old-build/TimeTable.exe', 'old-build/TimeTableUpdater.exe', 'old-build/TimeTable_ja_JP.qm',
     'old-build/obsolete.dll', 'old-build/platforms/obsolete.dll', 'old-build/data/master.json', 'old-build/unlisted.txt',
     'qpdf/bin/qpdf.exe', 'qpdf/bin/qpdf30.dll', 'qpdf/bin/libgcc_s_seh-1.dll', 'qpdf/bin/libstdc++-6.dll', 'qpdf/bin/libwinpthread-1.dll', 'qpdf/bin/obsolete.dll',
     'qpdf/share/doc/qpdf/manual-html/_sources/license.rst.txt')) {
@@ -100,7 +100,11 @@ class Deploy {
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 & $compiler /nologo /target:exe "/out:$fixture/qt/bin/windeployqt.exe" $shimSource
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile deployment test stub.' }
-$packageArguments = @{ BuildDirectory = "$fixture/old-build"; QtRoot = "$fixture/qt"; QpdfRoot = "$fixture/qpdf" }
+$releaseCommit = 'a' * 40
+. (Join-Path $projectRoot 'scripts/release-package.ps1')
+$buildVersion = Get-ReleaseVersion $projectRoot
+$releaseTag = "v$buildVersion"
+$packageArguments = @{ SourceCommit = $releaseCommit; BuildDirectory = "$fixture/old-build"; QtRoot = "$fixture/qt"; QpdfRoot = "$fixture/qpdf" }
 $packageScript = Join-Path $fixture 'scripts/new-release-package.ps1'
 $packageOutput = @(& $packageScript @packageArguments)
 Assert-ReleaseCheck ($packageOutput.Count -eq 0) 'Deployment tool logs must not be returned as a package path.'
@@ -109,13 +113,29 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($zipFile)
 try {
     $names = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-    foreach ($unwanted in @('obsolete.dll', 'platforms/obsolete.dll', 'data/master.json', 'unlisted.txt', 'qpdf12.3.2/bin/obsolete.dll')) {
+    foreach ($unwanted in @('obsolete.dll', 'platforms/obsolete.dll', 'data/master.json', 'unlisted.txt', 'qpdf12.3.2/bin/obsolete.dll', 'defaults/manual.md', 'TimeTable_ja_JP.qm')) {
         Assert-ReleaseCheck ($names -notcontains $unwanted) "Old build file leaked: $unwanted"
     }
-    Assert-ReleaseCheck ($names -contains 'defaults/manual.md') 'Default manual missing.'
     Assert-ReleaseCheck ($names -contains 'qpdf12.3.2/bin/qpdf30.dll') 'qpdf dependency missing.'
 } finally { $zip.Dispose() }
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $packageScript -BuildDirectory $packageArguments.BuildDirectory -QtRoot $packageArguments.QtRoot -QpdfRoot $packageArguments.QpdfRoot -OutputDirectory "$fixture/windows-powershell-output"
+$package = Read-ReleaseArchive $zipFile -CheckChecksum
+Assert-ReleaseCheck ($package.ChecksumVerified -and $package.Metadata.Version -ceq $buildVersion -and
+    $package.Metadata.Commit -ceq $releaseCommit) 'Checksum and metadata must preserve the project version.'
+Assert-ReleaseCheck ([IO.Path]::GetFileName($zipFile) -ceq "TimeTable-v$buildVersion-win64.zip") 'ZIP name changed the project version.'
+$versionFixture = Join-Path $testRoot 'version'
+[IO.Directory]::CreateDirectory($versionFixture) | Out-Null
+foreach ($text in @('0.4.00', '0.4.01', '0.4.08', '0.4.09', '0.4.10')) {
+    [IO.File]::WriteAllText((Join-Path $versionFixture 'CMakeLists.txt'), "project(TimeTable VERSION $text LANGUAGES CXX)")
+    Assert-ReleaseCheck ((Get-ReleaseVersion $versionFixture) -ceq $text) "CMake version changed: $text"
+    Assert-ReleaseCheck ((Get-ReleaseArchiveVersion "TimeTable-v$text-win64.zip") -ceq $text) "Archive version changed: $text"
+}
+Assert-ReleaseCheck ((ConvertTo-ReleaseVersion '0.4.09') -gt (ConvertTo-ReleaseVersion '0.4.08')) 'Padded patch comparison must be numeric.'
+foreach ($text in @('0.4.000', '00.4.08', '0.04.09', '0.4.65536', '0.4.08.1', '0.4', '0.4.-1', '0.4.08-beta')) {
+    [IO.File]::WriteAllText((Join-Path $versionFixture 'CMakeLists.txt'), "project(TimeTable VERSION $text LANGUAGES CXX)")
+    Assert-ReleaseFailure { Get-ReleaseVersion $versionFixture } 'version'
+}
+
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $packageScript -BuildDirectory $packageArguments.BuildDirectory -QtRoot $packageArguments.QtRoot -QpdfRoot $packageArguments.QpdfRoot -OutputDirectory "$fixture/windows-powershell-output" -SourceCommit $releaseCommit
 Assert-ReleaseCheck ($LASTEXITCODE -eq 0) 'Manual packaging must work in Windows PowerShell 5.1.'
 Assert-ReleaseFailure { & $packageScript @packageArguments } 'ZIP already exists'
 try {
@@ -141,11 +161,11 @@ function Invoke-WebRequest {
     if ($Method -ne 'GET') { $apiState.Writes.Add("$Method $path") }
     $result = $null
     $status = 200
-    if ($Method -eq 'GET' -and $path -eq 'git/ref/tags/v0.3.34') {
+    if ($Method -eq 'GET' -and $path -eq "git/ref/tags/$releaseTag") {
         if ($apiState.Tag) { $result = @{ object = $apiState.Tag } } else { $status = 404 }
     } elseif ($Method -eq 'GET' -and $path -eq 'git/tags/annotated') {
         $result = @{ object = @{ type = 'commit'; sha = $releaseCommit } }
-    } elseif ($Method -eq 'GET' -and $path -eq 'releases/tags/v0.3.34') {
+    } elseif ($Method -eq 'GET' -and $path -eq "releases/tags/$releaseTag") {
         if ($apiState.Release) { $result = $apiState.Release } else { $status = 404 }
     } elseif ($Method -eq 'POST' -and $path -eq 'git/refs') {
         $request = $Body | ConvertFrom-Json
@@ -156,7 +176,7 @@ function Invoke-WebRequest {
     } elseif ($Method -eq 'POST' -and $path -eq 'releases') {
         $request = $Body | ConvertFrom-Json
         Assert-ReleaseCheck ($request.draft -and !$request.prerelease) 'Release must stay private until assets are uploaded.'
-        $apiState.Release = @{ id = 1; body = $request.body; draft = $true; prerelease = $false; upload_url = 'https://uploads.github.com/releases/1/assets{?name,label}'; html_url = 'https://github.com/ROMEKANA/TimeTable/releases/tag/v0.3.34' }
+        $apiState.Release = @{ id = 1; body = $request.body; draft = $true; prerelease = $false; upload_url = 'https://uploads.github.com/releases/1/assets{?name,label}'; html_url = "https://github.com/ROMEKANA/TimeTable/releases/tag/$releaseTag" }
         $result = $apiState.Release
     } elseif ($Method -eq 'GET' -and $path -eq 'releases/1/assets') {
         $result = @($apiState.Assets)
@@ -182,11 +202,10 @@ function Invoke-WebRequest {
     return @{ StatusCode = $status; Content = (ConvertTo-Json -InputObject $result -Depth 10 -Compress) }
 }
 
-$releaseCommit = 'a' * 40
-$publishArguments = @{ Repository = 'ROMEKANA/TimeTable'; Commit = $releaseCommit; Tag = 'v0.3.34'; ZipPath = (Join-Path $testRoot 'TimeTable-v0.3.34-win64.zip') }
+$publishArguments = @{ Repository = 'ROMEKANA/TimeTable'; Commit = $releaseCommit; Tag = $releaseTag; ZipPath = (Join-Path $testRoot "TimeTable-$releaseTag-win64.zip") }
 Copy-Item -LiteralPath $zipFile -Destination $publishArguments.ZipPath
 $hash = (Get-FileHash -LiteralPath $publishArguments.ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText(($publishArguments.ZipPath + '.sha256'), "$hash  TimeTable-v0.3.34-win64.zip`n")
+[IO.File]::WriteAllText(($publishArguments.ZipPath + '.sha256'), "$hash  TimeTable-$releaseTag-win64.zip`n")
 $publishScript = Join-Path $projectRoot 'scripts/publish-release.ps1'
 $oldToken = $env:GH_TOKEN
 $oldSummary = $env:GITHUB_STEP_SUMMARY

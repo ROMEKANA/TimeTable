@@ -6,10 +6,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
-#include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
-#include <QTranslator>
 #include <algorithm>
 
 #ifdef Q_OS_WIN
@@ -177,15 +175,6 @@ int main(int argc, char *argv[])
     }
     registerScheduleFileAssociation();
 
-    QTranslator translator;
-    const QStringList uiLanguages = QLocale::system().uiLanguages();
-    for (const QString &locale : uiLanguages) {
-        const QString baseName = "TimeTable_" + QLocale(locale).name();
-        if (translator.load(":/i18n/" + baseName)) {
-            a.installTranslator(&translator);
-            break;
-        }
-    }
     int result = 0;
     {
         MainWindow w(startupScheduleFilePath());

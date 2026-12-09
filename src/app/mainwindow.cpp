@@ -181,7 +181,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     event->accept();
 }
 
-// 保存済みの画面状態と手編集したマニュアルの番号は従来の対応を保つ。
+// 保存済みの画面状態とマニュアルのリンクで使う従来の番号を解決する。
 QWidget *MainWindow::legacyMainTab(int index) const
 {
     if (index < 0 || index >= ui->mainTabWidget->count() - 1) return nullptr;

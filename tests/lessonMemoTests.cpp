@@ -16,6 +16,7 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QInputDialog>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -37,11 +38,16 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTextBlock>
 #include <QTextBrowser>
+#include <QTextFragment>
 #include <QTextEdit>
 #include <QTimer>
 #include <QUrl>
 #include <QUuid>
+#include <QVersionNumber>
+#include <QStackedWidget>
+#include <QTreeWidget>
 #include <QWheelEvent>
 
 #include <cstdio>
@@ -471,6 +477,182 @@ void exerciseSettings(const QString &base, const QString &weekPath)
     check(saved.value("salaryOneOnTwoRate").toInt() == 2222 && saved.value("salaryOneOnOneRate").toInt() == 1222 &&
           saved.value("salaryHighSchoolAllowance").toInt() == 333 && saved.value("salaryTransportPay").toInt() == 444,
           "salary saves using the existing settings keys");
+}
+
+// 本物の内蔵マニュアルを使い、目次順に全ページを表示してリンクを辿る。
+void exerciseManual(const QString &base, const QString &weekPath)
+{
+    const QString master = base + "/data/master.json";
+    put(master, R"({"manualFontFamily":"Arial","manualBodyFontSize":17,"manualTitleFontSize":27,"manualHeadingFontSize":19,"manualSubheadingFontSize":15,"manualHeadingColor":"#123456","manualTextColor":"#212223","manualImportantColor":"#b43244","manualLinkColor":"#003381","manualBackgroundColor":"#dedede","manualLineHeight":168,"manualMargin":24,"manualParagraphSpacing":13})");
+    const QString external = base + "/data/manual.md";
+    const QString oldDefault = base + "/defaults/manual.md";
+    check(!QFile::exists(external) && !QFile::exists(oldDefault), "manual starts without external files");
+
+    QVector<ManualPage> pages;
+    QString error;
+    check(loadManualPages(&pages, &error), qPrintable(error));
+    const QStringList migratedIds{
+        "teacher-flow", "teacher-memo", "teacher-output", "admin-start", "admin-master",
+        "admin-schedule", "admin-student-schedule", "admin-output", "admin-guidance-pdf",
+        "admin-data", "qa-edit-save", "qa-output", "qa-data", "quick-reference"
+    };
+    const QStringList tabNames{"scheduleTab", "studentTab", "teacherTab", "exportTab", "guidanceReportPdfTab", "manualTab"};
+    const QStringList settingsNames{"basicDataTab", "scheduleSettingsTab", "scheduleOutputTab", "guidanceReportTab",
+                                    "teacherSettingsTab", "manualSettingsTab", "studentScheduleSettingsTab", "studentSettingsTab"};
+    QHash<QString, int> pageById;
+    QSet<QString> resourcePaths;
+    for (int i = 0; i < pages.size(); ++i)
+    {
+        check(!pageById.contains(pages[i].id), "manual page IDs are unique");
+        pageById.insert(pages[i].id, i);
+        resourcePaths.insert(':' + pages[i].resourceUrl.path());
+    }
+    int previous = -1;
+    for (const QString &id : migratedIds)
+    {
+        check(pageById.value(id, -1) > previous, qPrintable("missing or reordered migrated ID: " + id));
+        previous = pageById.value(id);
+    }
+    QDirIterator assets(":/manual", {"*.md"}, QDir::Files, QDirIterator::Subdirectories);
+    while (assets.hasNext())
+        check(resourcePaths.remove(assets.next()), "every embedded Markdown page is indexed");
+    check(resourcePaths.isEmpty(), "all indexed Markdown pages are embedded");
+
+    const QString localRoot = base + "/local";
+    {
+        MainWindow window(weekPath, nullptr, localRoot);
+        auto &tree = widget<QTreeWidget>(window, "manualTopicTree");
+        auto &browser = widget<QTextBrowser>(window, "manualBrowser");
+        auto &tabs = widget<QTabWidget>(window, "mainTabWidget");
+        auto &results = widget<QLabel>(window, "manualResultLabel");
+        auto &search = widget<QLineEdit>(window, "manualSearchEdit");
+        auto &stack = widget<QStackedWidget>(window, "manualStackedWidget");
+        check(browser.document()->begin().text() == pages.first().title, "built-in manual opens without external files");
+        check(!QFile::exists(external), "manual is not copied to data");
+        check(results.text() == QString("全%1件").arg(pages.size()), "manual initial result count");
+        check(browser.palette().color(QPalette::Base) == QColor("#dedede"), "saved background is applied");
+
+        QSet<QUrl> links;
+        QVector<QTreeWidgetItem *> pageItems;
+        for (int c = 0; c < tree.topLevelItemCount(); ++c)
+        {
+            const auto *category = tree.topLevelItem(c);
+            for (int p = 0; p < category->childCount(); ++p)
+            {
+                auto *item = category->child(p);
+                const int index = pageItems.size();
+                check(index < pages.size() && category->text(0) == pages[index].category &&
+                      item->text(0) == pages[index].title, "tree follows manual index order");
+                pageItems.append(item);
+                tree.setCurrentItem(item);
+                auto *document = browser.document();
+                check(document->begin().text() == pages[index].title &&
+                      document->toPlainText().size() > pages[index].title.size(), "manual page renders title and body");
+                check(document->baseUrl() == pages[index].resourceUrl, "manual image base points to the current resource");
+                for (QTextBlock block = document->begin(); block.isValid(); block = block.next())
+                {
+                    for (auto it = block.begin(); !it.atEnd(); ++it)
+                    {
+                        const auto format = it.fragment().charFormat();
+                        if (format.isAnchor()) links.insert(QUrl(format.anchorHref()));
+                    }
+                }
+            }
+        }
+        check(pageItems.size() == pages.size(), "all manual pages are selectable");
+        tree.setCurrentItem(pageItems[pageById.value("teacher-flow")]);
+        auto *document = browser.document();
+        const QTextBlock title = document->begin();
+        const auto titleFormat = title.begin().fragment().charFormat();
+        check(document->defaultFont().family() == "Arial" && document->defaultFont().pointSize() == 17 &&
+              document->documentMargin() == 24 && title.blockFormat().lineHeight() == 168 &&
+              title.blockFormat().bottomMargin() == 13 && titleFormat.fontPointSize() == 27 &&
+              titleFormat.foreground().color() == QColor("#123456"), "saved manual styles apply after startup");
+        bool highlighted = false;
+        for (QTextBlock block = title.next(); block.isValid(); block = block.next())
+        {
+            for (auto it = block.begin(); !it.atEnd(); ++it)
+            {
+                const auto format = it.fragment().charFormat();
+                if (format.foreground().color() == QColor("#b43244") && !format.fontItalic())
+                    highlighted = true;
+                if (format.isAnchor()) check(format.foreground().color() == QColor("#003381"), "saved manual link color");
+            }
+        }
+        check(highlighted, "manual emphasis keeps its saved highlight color");
+
+        // 本文内だけにある語で検索し、0件表示から同じ文書へ戻る。
+        search.setText("ファイルを棚");
+        check(results.text() == "1件" && document->begin().text() == pages.first().title, "manual full-text search");
+        search.setText("検索に存在しない文字列_34177");
+        check(results.text() == "0件" && stack.currentWidget() == &widget<QWidget>(window, "manualNoResultsPage"),
+              "manual search displays zero results");
+        search.clear();
+        check(stack.currentWidget() == &browser && results.text() == QString("全%1件").arg(pages.size()),
+              "clearing the search restores the page and result count");
+
+        for (const QUrl &url : links)
+        {
+            check(url.scheme() == "timetable" && !url.hasQuery() && !url.hasFragment(), qPrintable(url.toString()));
+            const QString target = url.path().mid(1);
+            if (url.host() == "topic")
+            {
+                check(pageById.contains(target), qPrintable("broken topic link: " + target));
+                const int index = pageById.value(target);
+                browser.anchorClicked(url);
+                check(tree.currentItem() == pageItems[index] && document->begin().text() == pages[index].title,
+                      "manual topic link selects its destination");
+            }
+            else if (url.host() == "tab")
+            {
+                bool ok = false;
+                const int index = target.toInt(&ok);
+                check(target == "student-schedule" || (ok && index >= 0 && index < tabNames.size()),
+                      qPrintable("broken tab link: " + target));
+                browser.anchorClicked(url);
+                const QString expected = target == "student-schedule" ? "studentScheduleTab" : tabNames[index];
+                check(tabs.currentWidget()->objectName() == expected, qPrintable(url.toString()));
+            }
+            else
+            {
+                bool ok = false;
+                const int index = target.toInt(&ok);
+                check(url.host() == "settings" && ok && index >= 0 && index < settingsNames.size(),
+                      qPrintable("broken settings link: " + target));
+                QTimer::singleShot(0, [expected = settingsNames[index]]()
+                {
+                    auto *dialog = QApplication::activeModalWidget();
+                    check(dialog != nullptr, "manual link opens settings");
+                    auto &settingsTabs = widget<QTabWidget>(*dialog, "settingsTabWidget");
+                    check(settingsTabs.currentWidget()->objectName() == expected, "settings link opens the right tab");
+                    widget<QDialogButtonBox>(*dialog, "buttonBox").button(QDialogButtonBox::Cancel)->click();
+                });
+                browser.anchorClicked(url);
+            }
+        }
+
+        // 画像を追加するときは、本文からの相対パスでリソースを読める。
+        ManualPage withImage = pages.first();
+        withImage.markdown += "\n![テスト画像](../images/manualTestImage.ppm)\n";
+        renderManualPage(document, withImage, {});
+        const QUrl image("../images/manualTestImage.ppm");
+        const auto resource = document->resource(QTextDocument::ImageResource, image);
+        check(resource.isValid() && (resource.canConvert<QImage>() || !QImage::fromData(resource.toByteArray()).isNull()),
+              "relative Markdown image loads from the resource");
+    }
+
+    const QByteArray obsolete("# OLD\n\n## 外部マニュアル {old}\n");
+    put(external, obsolete);
+    put(oldDefault, obsolete);
+    MainWindow reopened(weekPath, nullptr, localRoot);
+    check(widget<QTextBrowser>(reopened, "manualBrowser").document()->begin().text() == pages.first().title,
+          "old manual files are ignored");
+    check(read(external) == obsolete && read(oldDefault) == obsolete, "old manual files are left intact");
+
+    check(QVersionNumber::fromString(QStringLiteral("0.4.00")).normalized() == QVersionNumber(0, 4) &&
+          QVersionNumber::fromString(QStringLiteral("0.4.01")) == QVersionNumber(0, 4, 1) &&
+          QVersionNumber::fromString(QStringLiteral("0.4.08")) < QVersionNumber::fromString(QStringLiteral("0.4.09")),
+          "Qt reads zero-padded version components as decimal");
 }
 
 void exerciseLocalData(const QString &base)
@@ -1004,6 +1186,11 @@ int runIsolated(const QStringList &arguments)
     if (arguments.contains("--shared-session"))
     {
         exerciseSharedSession(base, weekPath);
+        return 0;
+    }
+    if (arguments.contains("--manual"))
+    {
+        exerciseManual(base, weekPath);
         return 0;
     }
     if (arguments.contains("--tab-navigation"))

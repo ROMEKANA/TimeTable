@@ -17,6 +17,7 @@ on:
       - tests/updaterSafetyTests.ps1
       - tests/sharedStatusCases.json
       - release-config.json
+      - CMakeLists.txt
 
 permissions:
   contents: read
@@ -61,9 +62,10 @@ jobs:
         id: version
         run: |
           $ErrorActionPreference = 'Stop'
-          $source = Get-Content -Raw CMakeLists.txt
-          if ($source -notmatch 'project\(TimeTable VERSION (\d+\.\d+\.\d+) LANGUAGES CXX\)') { throw 'Project version not found.' }
-          "tag=v$($Matches[1])" >> $env:GITHUB_OUTPUT
+          . ./scripts/release-package.ps1
+          $version = Get-ReleaseVersion (Get-Location).Path
+          Assert-SupportedReleaseVersion $version
+          "tag=v$version" >> $env:GITHUB_OUTPUT
       - name: Install Qt, MinGW and qpdf
         run: ./scripts/install-release-dependencies.ps1 -Destination "$env:RUNNER_TEMP/timetable-dependencies"
       - name: Test packaging and release safety without GitHub writes

@@ -5,22 +5,47 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 }
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
-function Get-ReleaseVersion([string]$projectRoot) {
-    $source = [IO.File]::ReadAllText((Join-Path $projectRoot 'CMakeLists.txt'))
-    $matches = [regex]::Matches($source, '(?m)^\s*project\(TimeTable VERSION ((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)) LANGUAGES CXX\)\s*$')
-    if ($matches.Count -ne 1) { throw 'Project version not found or invalid in CMakeLists.txt (expected x.y.z).' }
-    $version = [version]$matches[0].Groups[1].Value
-    if ($version.Major -gt 65535 -or $version.Minor -gt 65535 -or $version.Build -gt 65535) {
+# 配布名と表示には原文を使い、順序の比較にだけ数値型を使う。
+$releaseVersionPattern = '(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:[0-9]{1,2}|[1-9][0-9]{2,4})'
+$minimumReleaseVersion = [version]'0.4.00'
+
+function ConvertTo-ReleaseVersion([string]$text) {
+    if ($text -cnotmatch "\A$releaseVersionPattern\z") { throw "Invalid release version: $text" }
+    $number = [version]$text
+    if ($number.Major -gt 65535 -or $number.Minor -gt 65535 -or $number.Build -gt 65535) {
         throw 'Each project version component must be at most 65535.'
     }
-    return $version.ToString()
+    return $number
+}
+
+function Assert-SupportedReleaseVersion([string]$text) {
+    $number = ConvertTo-ReleaseVersion $text
+    if ($number -lt $minimumReleaseVersion) {
+        throw "v$text は配布対象外です。v0.4.00 以降の配布ZIPを使用してください。"
+    }
+}
+
+function Get-ReleaseVersion([string]$projectRoot) {
+    $source = [IO.File]::ReadAllText((Join-Path $projectRoot 'CMakeLists.txt'))
+    $matches = [regex]::Matches($source, '(?m)^\s*project\(TimeTable VERSION ([0-9.]+) LANGUAGES CXX\)\s*$')
+    if ($matches.Count -ne 1) { throw 'Project version not found or invalid in CMakeLists.txt (expected x.y.z).' }
+    $text = $matches[0].Groups[1].Value
+    $null = ConvertTo-ReleaseVersion $text
+    return $text
+}
+
+function Get-ReleaseArchiveVersion([string]$name) {
+    if ($name -cnotmatch '\ATimeTable-v([0-9.]+)-win64\.zip\z') { throw "配布ZIP名が不正です。 $name" }
+    $text = $Matches[1]
+    Assert-SupportedReleaseVersion $text
+    return $text
 }
 
 function Get-PackageHash([string]$path) {
     return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
 }
 
-function Get-ReleasePathKind([string]$path, [switch]$Directory, [switch]$Legacy) {
+function Get-ReleasePathKind([string]$path, [switch]$Directory) {
     # Windowsで同じパスに解決される別名、デバイス名、ADS、親への移動を拒否する。
     $parts = $path.Split('/')
     foreach ($part in $parts) {
@@ -33,20 +58,19 @@ function Get-ReleasePathKind([string]$path, [switch]$Directory, [switch]$Legacy)
         throw "Forbidden ZIP entry: $path"
     }
     if (!$Directory -and $path -ceq 'timetable-release.json') { return 'Metadata' }
-    if ($Legacy -and ($path -match '^qpdf[0-9.]+/(include|lib|share)(/|$)|^qpdf[0-9.]+/Uninstall\.exe$' -or
-        $path -match '^(CMakeCache\.txt\.prev|CTestTestfile\.cmake|DartConfiguration\.tcl|qtcsettings\.cmake|\.ninja_log\.(recompact|restat)|TimeTable-v0\.1\.0-win64\.zip)$')) {
-        return 'LegacyExtra'
+    if ($path -match '^(defaults(?:/|$)|(?:.*/)?TimeTable_ja_JP\.qm(?:/|$))') {
+        throw "Forbidden ZIP entry: $path"
     }
     if ($path -match '\.(pdf|json)$') { throw "Forbidden ZIP entry: $path" }
     if ($Directory) { return 'Directory' }
-    if ($path -match '^(TimeTable|TimeTableUpdater)\.exe$|^defaults/manual\.md$|\.(dll|qm)$' -or
+    if ($path -match '^(TimeTable|TimeTableUpdater)\.exe$|\.(dll|qm)$' -or
         $path -match '^qpdf[0-9]+\.[0-9]+\.[0-9]+/(bin/(qpdf|fix-qdf|zlib-flate)\.exe|Artistic-2\.0|license\.txt|NOTICE|README\.md)$') {
         return 'Payload'
     }
     throw "Forbidden ZIP entry: $path"
 }
 
-function Read-ReleaseArchive([string]$zipPath, [string]$extractTo, [string[]]$required, [switch]$Legacy, [switch]$CheckChecksum) {
+function Read-ReleaseArchive([string]$zipPath, [string]$extractTo, [string[]]$required, [switch]$CheckChecksum) {
     # チェックサム検査と展開が同じZIPを読むよう、書き込みを拒否した状態で開く。
     $stream = [IO.File]::Open($zipPath, 'Open', 'Read', 'Read')
     try {
@@ -65,14 +89,13 @@ function Read-ReleaseArchive([string]$zipPath, [string]$extractTo, [string[]]$re
             $paths = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
             $files = [Collections.Generic.List[object]]::new()
             $metadata = $null
-            $legacyExtras = 0
             $totalSize = 0L
             if ($zip.Entries.Count -gt 10000) { throw 'Too many ZIP entries.' }
             foreach ($entry in $zip.Entries) {
                 $name = $entry.FullName.Replace('\', '/')
                 $isDirectory = $name.EndsWith('/')
                 if ($isDirectory) { $name = $name.Substring(0, $name.Length - 1) }
-                $kind = Get-ReleasePathKind $name -Directory:$isDirectory -Legacy:$Legacy
+                $kind = Get-ReleasePathKind $name -Directory:$isDirectory
                 if (($entry.ExternalAttributes -band 0x400) -or (($entry.ExternalAttributes -shr 16) -band 0xf000) -eq 0xa000) {
                     throw "ZIP link is forbidden: $name"
                 }
@@ -104,15 +127,15 @@ function Read-ReleaseArchive([string]$zipPath, [string]$extractTo, [string[]]$re
             }
             foreach ($item in $paths.Values) {
                 if ($item.Directory) { continue }
-                if ($item.Kind -eq 'LegacyExtra') { $legacyExtras++; continue }
                 if ($item.Kind -eq 'Metadata') {
                     if ($item.Entry.Length -gt 4096) { throw 'Invalid ZIP metadata size.' }
                     $reader = [IO.StreamReader]::new($item.Entry.Open())
                     try { $metadata = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
-                    if ($null -eq $metadata -or $metadata.Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
+                    if ($null -eq $metadata -or $metadata.Version -isnot [string] -or
                         $metadata.Commit -notmatch '^[0-9a-f]{40}$' -or $metadata.Dirty -isnot [bool]) {
                         throw 'Invalid ZIP release metadata.'
                     }
+                    Assert-SupportedReleaseVersion $metadata.Version
                     continue
                 }
                 if ($extractTo) {
@@ -127,20 +150,17 @@ function Read-ReleaseArchive([string]$zipPath, [string]$extractTo, [string[]]$re
                 }
                 $files.Add([pscustomobject]@{ Path = $item.Name; Hash = $fileHash })
             }
-            if ($metadata) {
-                if ($legacyExtras) { throw 'Modern ZIP contains obsolete build files.' }
-                $qpdf = @($paths.Keys | Where-Object { $_ -match '^qpdf[0-9]+\.[0-9]+\.[0-9]+/bin/qpdf\.exe$' })
-                if ($qpdf.Count -ne 1) { throw 'Missing or ambiguous qpdf in ZIP.' }
-                $qpdfDirectory = $qpdf[0].Split('/')[0]
-                $qpdfLibraries = @($paths.Keys | Where-Object { $_ -match ('^' + [regex]::Escape($qpdfDirectory) + '/bin/qpdf[0-9]*\.dll$') })
-                if (!$qpdfLibraries.Count) { throw 'Missing qpdf library in ZIP.' }
-                foreach ($name in (Get-CoreReleaseFiles) + $qpdf + $qpdfLibraries + @("$qpdfDirectory/license.txt")) {
-                    if (!$paths.ContainsKey($name) -or $paths[$name].Kind -ne 'Payload' -or $paths[$name].Entry.Length -eq 0) {
-                        throw "Required ZIP entry missing: $name"
-                    }
+            $qpdf = @($paths.Keys | Where-Object { $_ -match '^qpdf[0-9]+\.[0-9]+\.[0-9]+/bin/qpdf\.exe$' })
+            if ($qpdf.Count -ne 1) { throw 'Missing or ambiguous qpdf in ZIP.' }
+            $qpdfDirectory = $qpdf[0].Split('/')[0]
+            $qpdfLibraries = @($paths.Keys | Where-Object { $_ -match ('^' + [regex]::Escape($qpdfDirectory) + '/bin/qpdf[0-9]*\.dll$') })
+            if (!$qpdfLibraries.Count) { throw 'Missing qpdf library in ZIP.' }
+            foreach ($name in (Get-CoreReleaseFiles) + $qpdf + $qpdfLibraries + @("$qpdfDirectory/license.txt")) {
+                if (!$paths.ContainsKey($name) -or $paths[$name].Kind -ne 'Payload' -or $paths[$name].Entry.Length -eq 0) {
+                    throw "Required ZIP entry missing: $name"
                 }
             }
-            return [pscustomobject]@{ Files = $files.ToArray(); Hash = $hash; ChecksumVerified = $checksumVerified; Metadata = $metadata; LegacyExtras = $legacyExtras }
+            return [pscustomobject]@{ Files = $files.ToArray(); Hash = $hash; ChecksumVerified = $checksumVerified; Metadata = $metadata }
         } finally {
             $zip.Dispose()
         }
@@ -150,7 +170,7 @@ function Read-ReleaseArchive([string]$zipPath, [string]$extractTo, [string[]]$re
 }
 
 function Get-CoreReleaseFiles {
-    @('TimeTable.exe', 'TimeTableUpdater.exe', 'TimeTable_ja_JP.qm', 'defaults/manual.md',
+    @('TimeTable.exe', 'TimeTableUpdater.exe',
         'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Network.dll', 'Qt6PrintSupport.dll', 'Qt6Pdf.dll', 'Qt6PdfWidgets.dll',
         'platforms/qwindows.dll', 'libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll')
 }
@@ -161,7 +181,7 @@ function Get-RequiredReleaseFiles($config) {
     $config.qpdfRuntimeFiles | ForEach-Object { "qpdf$($config.qpdfVersion)/bin/$_" }
 }
 
-# 旧ZIPには存在しないファイルがあるため、保存済みZIPでは世代共通の必須ファイルを照合する。
+# 旧版からの初回移行もできるよう、配布先の識別には世代共通の必須ファイルを使う。
 function Get-RequiredInstalledFiles {
     @('TimeTable.exe', 'TimeTableUpdater.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'platforms/qwindows.dll')
 }

@@ -30,6 +30,11 @@ function Assert-CloseNotCancelled($lease) {
 }
 
 function Invoke-GitHubUpdate([string]$root, [string]$zip, [int]$updaterPid, [string]$version, [string]$target, [string]$archiveHash) {
+    Assert-SupportedReleaseVersion $target
+    if ([version]$target -le (ConvertTo-ReleaseVersion $version)) {
+        throw "Updaterの更新先には v$version より新しいバージョンが必要です。"
+    }
+
     $work = [IO.Path]::GetDirectoryName($zip)
     $root = Get-ProductionRoot $root ''
     $rootStamp = Get-DeploymentRootStamp $root
@@ -41,12 +46,12 @@ function Invoke-GitHubUpdate([string]$root, [string]$zip, [int]$updaterPid, [str
     $app = if ($apps.Count) { $apps[0] }
     Assert-ProductionIdle $root $null $app $parent
 
-    $package = Read-ReleaseArchive $zip (Join-Path $work 'extract') (Get-RequiredInstalledFiles) -Legacy
-    $exeVersion = Get-InstalledVersion (Join-Path $work 'extract/TimeTable.exe')
-    if ($package.Hash -ne $archiveHash -or ($package.Metadata -and $package.Metadata.Version -ne $target) -or
-        ($exeVersion -and $exeVersion -ne [version]$target)) {
+    $extract = Join-Path $work 'extract'
+    $package = Read-ReleaseArchive $zip $extract
+    if ($package.Hash -ne $archiveHash -or ($package.Metadata -and $package.Metadata.Version -cne $target)) {
         throw '取得したZIPのSHA256またはバージョンを照合できません。'
     }
+    Assert-ReleaseExecutableVersions $extract $target
     if ((Get-DeploymentRootStamp $root) -cne $rootStamp) { throw '確認後に配布先フォルダーが変わりました。' }
     Assert-ProductionIdle $root $null $app $parent
     $closingId = if ($app -and !$app.HasExited) {

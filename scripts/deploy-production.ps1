@@ -24,8 +24,8 @@ function Select-SavedZip([string]$releases) {
     return $archives[$number - 1].Name
 }
 
-function Confirm-DeploymentVersion([version]$version, [version]$installed) {
-    if ($installed -and $version -ge $installed) { return $true }
+function Confirm-DeploymentVersion([string]$version, [string]$installed) {
+    if ($installed -and [version]$version -ge [version]$installed) { return $true }
     $message = if ($installed) {
         "v$installed から v$version へダウングレードします。新しいバージョンで保存したデータを読み込めない可能性があります。利用者データは現在の状態で保持します。続行しますか？"
     } else {
@@ -37,16 +37,13 @@ function Confirm-DeploymentVersion([version]$version, [version]$installed) {
 
 function Invoke-ProductionDeployment([string]$root, [string]$projectRoot, [string]$work, [string]$zipPath, [string]$rootStamp, [switch]$DryRun, [hashtable]$state) {
     if ((Get-DeploymentRootStamp $root) -cne $rootStamp) { throw '開始時から配布先フォルダーが変わりました。' }
-    if ([IO.Path]::GetFileName($zipPath) -notmatch '^TimeTable-v([0-9]+\.[0-9]+\.[0-9]+)-win64\.zip$') {
-        throw "配布ZIP名が不正です。 $zipPath"
-    }
-    $version = [version]$Matches[1]
-    $package = Read-ReleaseArchive $zipPath (Join-Path $work 'extract') (Get-RequiredInstalledFiles) -Legacy -CheckChecksum
-    $exe = Join-Path $work 'extract/TimeTable.exe'
-    $exeVersion = Get-InstalledVersion $exe
-    if (($exeVersion -and $exeVersion -ne $version) -or ($package.Metadata -and ([version]$package.Metadata.Version -ne $version -or !$package.ChecksumVerified))) {
+    $version = Get-ReleaseArchiveVersion ([IO.Path]::GetFileName($zipPath))
+    $extract = Join-Path $work 'extract'
+    $package = Read-ReleaseArchive $zipPath $extract -CheckChecksum
+    if (!$package.ChecksumVerified -or ($package.Metadata -and $package.Metadata.Version -cne $version)) {
         throw 'ZIP名・バージョン情報・SHA256ファイルを照合できません。元の配布ZIP一式を確認してください。'
     }
+    Assert-ReleaseExecutableVersions $extract $version
     $installed = Get-InstalledVersion (Join-Path $root 'TimeTable.exe')
     $plan = @(New-DeploymentPlan $root $package.Files)
     $add = @($plan | Where-Object { !$_.Before })
@@ -62,16 +59,13 @@ function Invoke-ProductionDeployment([string]$root, [string]$projectRoot, [strin
         Write-Host '配布対象のGitコミット  ZIPに記録なし'
     }
     Write-Host "配布先  $root`nZIP  $zipPath`nSHA256  $($package.Hash)"
-    if (!$package.ChecksumVerified) { Write-Warning '旧ZIPのSHA256ファイルがありません。自分で保管した出所の確かなZIPを使用してください。' }
-    if ($package.LegacyExtras) { Write-Host "旧ZIPの既知の開発用ファイル $($package.LegacyExtras) 件は配布対象外です。" }
     Write-Host "新規追加 $($add.Count) 件"
     foreach ($item in $add) { Write-Host "  $($item.Path)" }
     Write-Host "上書き $($overwrite.Count) 件"
     foreach ($item in $overwrite) { Write-Host "  $($item.Path)" }
     Write-Host "変更なし $skip 件"
-    if ($installed -and $version -lt $installed) { Write-Warning 'ダウングレードです。現行の利用者データを旧版で読み込めるか確認してください。' }
-    if ($version -lt [version]'0.3.50') {
-        Write-Warning 'この旧版は共有起動状態とハートビートに対応していません。別PCで使用する前に終了と同期を確認してください。'
+    if ($installed -and [version]$version -lt [version]$installed) {
+        Write-Warning 'ダウングレードです。現行の利用者データを旧版で読み込めるか確認してください。'
     }
     if ($DryRun) {
         try { Assert-ProductionIdle $root }
@@ -98,7 +92,7 @@ function Invoke-ProductionDeployment([string]$root, [string]$projectRoot, [strin
         throw '確認後に配布先フォルダーまたはZIPが変わりました。'
     }
     Assert-ProductionIdle $root
-    $lease = Start-UpdateSession $root 'direct' (Get-ReleaseVersion $projectRoot) $version.ToString() ([IO.Path]::GetFileName($work))
+    $lease = Start-UpdateSession $root 'direct' (Get-ReleaseVersion $projectRoot) $version ([IO.Path]::GetFileName($work))
     try {
         Invoke-DeploymentChanges $root $projectRoot $work $plan $state $lease $rootStamp
     } finally {
@@ -148,7 +142,7 @@ try {
     if ($SavedZip) {
         if (!$ZipPath) { $ZipPath = Select-SavedZip $releases }
         if (!$ZipPath) { Write-Host 'キャンセルしました。'; exit 0 }
-        if ($ZipPath -notmatch '^TimeTable-v[0-9]+\.[0-9]+\.[0-9]+-win64\.zip$') { throw 'releases内のZIPのファイル名だけを指定してください。' }
+        $null = Get-ReleaseArchiveVersion $ZipPath
         $zip = Join-Path $releases $ZipPath
         $archive = Get-DeploymentItem $zip
         if (!$archive -or $archive.PSIsContainer) { throw "保存済みZIPが見つかりません。 $zip" }
