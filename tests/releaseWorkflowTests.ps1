@@ -66,6 +66,7 @@ foreach ($directory in @('scripts', 'defaults', 'old-build/data', 'old-build/pla
     New-Item -ItemType Directory -Path (Join-Path $fixture $directory) -Force | Out-Null
 }
 Copy-Item -LiteralPath (Join-Path $projectRoot 'scripts/new-release-package.ps1') -Destination (Join-Path $fixture 'scripts')
+Copy-Item -LiteralPath (Join-Path $projectRoot 'scripts/release-package.ps1') -Destination (Join-Path $fixture 'scripts')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'release-config.json') -Destination $fixture
 Copy-Item -LiteralPath (Join-Path $projectRoot 'CMakeLists.txt') -Destination $fixture
 foreach ($file in @('defaults/manual.md', 'old-build/TimeTable.exe', 'old-build/TimeTableUpdater.exe', 'old-build/TimeTable_ja_JP.qm',
@@ -82,6 +83,7 @@ class Deploy {
     static int Main(string[] args) {
         if (Environment.GetEnvironmentVariable("TIMETABLE_TEST_DEPLOY_FAIL") == "1") return 1;
         string root = Path.GetDirectoryName(args[args.Length - 1]);
+        Console.WriteLine("Deploying fixture dependencies");
         foreach (string name in new [] { "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Network.dll", "Qt6PrintSupport.dll", "Qt6Pdf.dll", "Qt6PdfWidgets.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll", "platforms/qwindows.dll" }) {
             string path = Path.Combine(root, name);
             Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -100,7 +102,8 @@ $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile deployment test stub.' }
 $packageArguments = @{ BuildDirectory = "$fixture/old-build"; QtRoot = "$fixture/qt"; QpdfRoot = "$fixture/qpdf" }
 $packageScript = Join-Path $fixture 'scripts/new-release-package.ps1'
-& $packageScript @packageArguments
+$packageOutput = @(& $packageScript @packageArguments)
+Assert-ReleaseCheck ($packageOutput.Count -eq 0) 'Deployment tool logs must not be returned as a package path.'
 $zipFile = @(Get-ChildItem -LiteralPath "$fixture/releases" -Filter '*.zip')[0].FullName
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($zipFile)

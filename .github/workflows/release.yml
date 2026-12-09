@@ -7,6 +7,12 @@ on:
     branches: [master]
     paths:
       - .github/workflows/release.yml
+      - scripts/**release*.ps1
+      - scripts/production-files.ps1
+      - scripts/deploy-production.ps1
+      - tests/releaseWorkflowTests.ps1
+      - tests/productionDeployTests.ps1
+      - release-config.json
 
 permissions:
   contents: read
@@ -31,7 +37,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Test release workflow without building or publishing the app
-        run: ./tests/releaseWorkflowTests.ps1
+        run: |
+          ./tests/releaseWorkflowTests.ps1
+          ./tests/productionDeployTests.ps1
 
   build:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'ROMEKANA/TimeTable' && github.ref == 'refs/heads/master'
@@ -72,7 +80,7 @@ jobs:
           cmake --build build/ci-release --target all --parallel 2
           if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
       - name: Create and verify release ZIP
-        run: ./scripts/new-release-package.ps1 -BuildDirectory build/ci-release -QtRoot $env:QT_ROOT_DIR -QpdfRoot $env:QPDF_ROOT
+        run: ./scripts/new-release-package.ps1 -BuildDirectory build/ci-release -QtRoot $env:QT_ROOT_DIR -QpdfRoot $env:QPDF_ROOT -SourceCommit $env:GITHUB_SHA
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ steps.version.outputs.tag }}

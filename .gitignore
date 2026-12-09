@@ -85,6 +85,7 @@ CMakeLists.txt.user*
 /.qtcreator/
 
 releases/
+/local/
 
 .editorconfig
 # Runtime backups and locks

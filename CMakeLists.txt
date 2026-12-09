@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.3.47 LANGUAGES CXX)
+project(TimeTable VERSION 0.3.48 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -79,6 +79,14 @@ target_compile_definitions(TimeTableUpdater
     PRIVATE
         TIMETABLE_VERSION="${PROJECT_VERSION}"
 )
+
+if(WIN32)
+    # 起動せずに配布先のバージョンを確認できるよう、Windowsのファイル情報に記録する。
+    enable_language(RC)
+    configure_file(scripts/windows-version.rc.in windows-version.rc @ONLY)
+    target_sources(TimeTable PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/windows-version.rc")
+    target_sources(TimeTableUpdater PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/windows-version.rc")
+endif()
 
 target_link_libraries(TimeTableUpdater
     PRIVATE

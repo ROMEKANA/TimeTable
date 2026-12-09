@@ -40,6 +40,7 @@ C:\Users\TO\Documents\ChatGPT\TimeTable\CMakeLists.txt
 - `exportTab.cpp`：印刷、PDF、予定表、給与明細、指導報告書
 - `undo.cpp`：元に戻す・やり直し
 - `updaterMain.cpp`：GitHub Releasesからの自動更新
+- `deploy-production.bat` / `redeploy-production.bat`：直接配布と保存済みZIPからの再配布
 - `make-release-zip.bat`：配布用ZIPの作成
 - `AGENTS.md`：Codex向けの作業ルールと既知の注意点
 
@@ -168,7 +169,7 @@ vx.y.z
 
 ## Debugビルド
 
-通常の動作確認では、次のDebugビルドだけを実行します。
+通常の開発では、Qt Creatorで `CMakeLists.txt` を開き、`Desktop Qt 6.11.0 MinGW 64-bit` のDebug構成で作業します。ビルドはQt Creatorまたは次のコマンドで実行し、変更に応じて「データ保全の確認」にあるCTestを実行します。アプリを起動して確かめる場合はテスト用データを使います。
 
 ```powershell
 $env:PATH='C:\Qt\Tools\mingw1310_64\bin;C:\Qt\6.11.0\mingw_64\bin;' + $env:PATH
@@ -179,7 +180,64 @@ $env:PATH='C:\Qt\Tools\mingw1310_64\bin;C:\Qt\6.11.0\mingw_64\bin;' + $env:PATH
 
 ## リリース手順
 
-### GitHub Actionsから作成する（推奨）
+### 本番パスの初期設定
+
+プロジェクト直下の `local/deploy.local.json` をUTF-8で作成し、`productionPath` に開発PCから見える本番フォルダーの絶対パスを指定します。`TimeTable.exe`・`TimeTableUpdater.exe`・Qt DLLがそろっている、Google Driveの同期対象フォルダーです。例のパスは実際の場所に置き換えてください。
+
+```json
+{
+  "productionPath": "G:/My Drive/TimeTable"
+}
+```
+
+`local/` はGit管理外です。開発・ビルド先、リンク経由のフォルダー、端末設定フォルダーは配布先に指定できません。Driveの表示方法によってリンクや再解析ポイントとして扱われる場合や、ファイル置換を利用できない場合は、開発PCにミラーリングした実フォルダーを指定してください。
+
+ローカルビルドにはGit、Windows PowerShell、Qt、Qt PDF、64ビットMinGW、CMake、Ninjaを使います。Qtのインストール先が `C:/Qt` と異なる場合は、同じJSONに `qtInstallRoot` を追加します。Qt・MinGW・qpdfのバージョンは `release-config.json` で確認できます。qpdfの公式MinGW版ZIPは初回にだけ取得し、SHA256を照合して `local/` に保存します。取得済みの公式ZIPを使う場合は、`qpdfArchive` にその絶対パスを指定します。
+
+### 開発PCから直接デプロイ
+
+1. `CMakeLists.txt` のバージョンを更新し、`git status` で作業ツリーを確認します。未コミットの変更を含む場合は画面とZIPのメタデータに記録されます。配布した内容をGitに残すには、ビルド前に変更をコミットしてください。
+2. `deploy-production.bat` をダブルクリックします。Debugビルド、CTest、リリースと配布の安全性テスト、Releaseビルド、ステージング、ZIP作成・検証の順に進みます。ローカル配布用のビルド先は `build/local-deploy/` です。
+3. バージョン、Gitコミット、配布先、ZIP、追加・上書き・スキップを確認します。塾側と開発PCで本番TimeTableとUpdaterを閉じ、Driveの同期状況を確認してから `DEPLOY` と入力します。Enterだけでキャンセルできます。
+4. 書き込みとSHA256検証が成功したら、両方のPCでDriveの同期完了を確認し、塾側でTimeTableを起動してバージョンと利用者データを確認します。
+
+ZIPと同名の `.sha256` は `releases/TimeTable-vx.y.z-win64.zip` の場所に保管します。同じバージョンのZIPまたはSHA256ファイルが存在すると新規ビルドによる作成は停止します。保存済みZIPを使うか、新しい変更にはバージョンを付けてください。確認画面でキャンセルした場合も、検証済みのZIPは利用できます。
+
+配布するのはZIP内のファイルのうちSHA256が異なるものと、新規ファイルです。配布先にだけあるファイルは保持します。初期版の `defaults/manual.md` は配布対象です。編集済みの `data/manual.md`、共有データ・時間割・バックアップ・出力PDF、端末固有の設定には手を加えません。
+
+### ドライランとZIP作成のみ
+
+以下のコマンドはプロジェクト直下でPowerShellから実行します。ドライランは一時ZIPを作成・検証し、配布先の差分を表示します。終了時に一時ZIPを片付けます。配布先で更新ロックを作る処理や書き込みの試験は行いません。
+
+```powershell
+.\deploy-production.bat -DryRun
+```
+
+ZIPを保存するだけの場合は、`make-release-zip.bat` をダブルクリックします。ビルド・テスト・検証済みZIPの保存まで実行します。本番パスの設定は不要です。
+
+### 保存済みZIPからの再デプロイ・ロールバック
+
+`redeploy-production.bat` をダブルクリックし、`2` を選びます。`releases/` 内からZIPを選び、内容と差分を確認してください。`1` は現在のソースからの新規ビルド・配布です。
+
+ZIPを指定して差分だけを見ることもできます。次のバージョン番号は使用するZIP名に合わせてください。
+
+```powershell
+.\redeploy-production.bat -ZipPath TimeTable-v0.3.48-win64.zip -DryRun
+```
+
+再配布時はZIPを検証し、保存時のSHA256ファイルがあれば照合します。SHA256やコミットが記録されていない旧ZIPは、出所を把握している開発PCの保管物だけを使用してください。既知の旧ビルド用ファイルは除外します。利用者データや不正なパスが混入しているZIPは使用できません。
+
+ダウングレードや本番バージョンを判別できない場合には警告ダイアログが出ます。旧版に戻す前に、新版で保存した利用者データを旧版で読めるか確認してください。再配布で利用者データを過去の状態へ戻す処理は行いません。必要なデータの復元にはTimeTableのバックアップを使います。
+
+### Google Driveでの運用と更新失敗時の復旧
+
+- 更新に使うPCは1台にし、利用者と作業時間を調整してください。`.timetable-update.lock` は同じ実フォルダーを使用する処理を排他します。別PCの起動・更新やGoogle Driveの同期を即時に止める仕組みではありません。
+- 書き込み前に、上書きするファイルを開発PCの `local/deploy-work/<ID>/original-app/` に退避し、SHA256を検証します。途中失敗時は置換分を復元し、新規追加分を取り消します。自動復旧に成功した場合、画面のエラー原因を解消し、保存済みZIPから再実行できます。
+- 自動復旧できなかった場合や異常終了時は、塾側と開発PCでアプリを閉じた状態を保ちます。本番の `.timetable-update.lock` に記録されたIDを開発PCの `local/deploy-work/<ID>/` で探し、`recovery.json` の `Target`、`Backup`、`Files` を照合します。更新前に中断した場合は `recovery.json` が作られていないことがあります。
+- 手動復旧では、各 `Path` の現在のSHA256を `Before`（更新前）、`Hash`（配布時）と照合します。更新済みの上書きファイルは退避先の同じ相対パスから戻し、`Before` と照合します。`Before` が空の新規ファイルは、`Hash` と一致するものだけを取り除きます。ハッシュがどちらとも異なる場合は個別に確認し、必要に応じてGoogle Driveの版管理から復元します。
+- 復旧を確認後、`TemporaryFile` に示された一時ファイルが残っていれば片付けます。更新処理が終了し、配布ファイルがそろったことを確認してから `.timetable-update.lock` を削除します。両方のPCでDriveの同期完了を確認してからアプリを起動してください。
+
+### 非常用にGitHub ActionsとUpdaterを使う
 
 1. `CMakeLists.txt` のバージョンを更新し、変更をコミットして `master` へプッシュします。タグは作りません。
 2. GitHubの「Actions」→「Prepare release」→「Run workflow」を開き、ブランチに `master` を選んで実行します。初回はこのワークフロー自体を `master` へプッシュする必要があります。ワークフローファイルを変更したプッシュでは模擬テストだけが自動実行され、Actions一覧への登録も確認できます。
@@ -187,132 +245,17 @@ $env:PATH='C:\Qt\Tools\mingw1310_64\bin;C:\Qt\6.11.0\mingw_64\bin;' + $env:PATH
 4. 実行結果のSummaryから公開済みReleaseを開けます。更新アプリが参照する最新版APIへの反映までActionsが確認します。自動生成されたRelease本文は、必要に応じて公開後に補足します。
 5. 公開後の実操作確認では、添付ZIPを別の一時フォルダーへ展開し、起動・保存・PDF出力と、授業後にスキャンした指導報告書PDFの分割・名前付け・生徒への送付まで確認します。送付はテスト用の宛先とデータを使ってください。旧版の更新アプリから検出・更新でき、既存データと編集済みマニュアルが保持されることも確認します。
 
-ローカルでReleaseビルドやZIP作成、タグの作成・プッシュを行う必要はありません。GitHub側でのビルド・配布ZIPの実行は、ローカルのDebug確認とは別の検証です。
+GitHub Actionsを使用すると、Releaseビルド、ZIP作成、タグ作成と公開はGitHub側で行われます。
 
-設定と注意点：
-
-- ワークフローは `.github/workflows/release.yml`。アプリのビルド・タグ作成・Release公開は `master` の手動実行だけで行います。ワークフローファイルを変更して `master` へプッシュした際は、GitHub通信や実アプリのビルドを伴わない模擬テストだけを実行します。
+- ワークフローは `.github/workflows/release.yml`。アプリのビルド・タグ作成・Release公開は `master` の手動実行だけで行います。リリース処理の関連ファイルを変更して `master` へプッシュした際は、模擬テストを実行します。
 - Qt・MinGW・qpdfの取得先とバージョンは `release-config.json`。Qtは公式配布メタデータのバージョンとSHA1、qpdfは固定SHA256を検査してから展開します。Qt 6.11以降の配布階層変更に対応するため、取得は `scripts/install-release-dependencies.ps1` で行います。
-- qpdfのバージョンを変える際は、アプリが参照する `guidanceReportPdfTab.cpp` のパスと配布検査も合わせて変更します。
+- qpdfのバージョンを変える際は、アプリが参照する `guidanceReportPdfTab.cpp` のパスと、`release-config.json` の取得先・SHA256・ランタイムファイル一覧を合わせて確認します。
 - GitHub Actionsを許可してください。タグ作成・公開ジョブだけに `contents: write` を指定し、標準の `GITHUB_TOKEN` を使います。個人用トークンは不要です。組織・リポジトリのルールでタグ作成を禁止している場合は調整が必要です。
 - 同名タグが別コミットを指す場合、または公開済みReleaseがある場合は停止し、上書きしません。ZIP未添付のReleaseが利用者に見えないよう、添付・検査中だけ内部的に下書きを使用し、完了後すぐに自動公開します。失敗時にはタグや未公開のReleaseが残ることがあります。まず「Re-run failed jobs」を使ってください。公開ジョブだけの再実行ならビルド済みの同一ZIPを再利用し、添付を再確認して自動公開します。全ジョブを再実行してZIPのハッシュが変わった場合は、添付済みファイルを上書きせず停止するため、未公開Releaseの内容を確認して対処してください。
 - ZIPとSHA256ファイルはActionsのArtifactにも14日間保存します。Releaseに添付されたファイルはこの期限とは別に保持されます。
 - 配布時は毎回新しい空のステージングフォルダーへEXE・翻訳・初期マニュアルをコピーし、Qt依存ファイルとqpdfを配置します。既存ビルドフォルダーの不要DLL・利用者データはコピーしません（Issue #17）。ステージングは `build/release-stage-*` に残すため、問題時に内容を調査できます。
 
-### PCで手動作成する場合
-
-以下はActionsを使わない場合の手順です。
-
-### 1. 変更内容を確認する
-
-- 必要な修正がすべて入っているか確認する
-- `CMakeLists.txt` のバージョンを次の番号へ更新する
-- Debugビルドが成功することを確認する
-- `git status` で意図しないファイルが含まれていないことを確認する
-
-Gitのコミット、タグ、プッシュはユーザーが行います。
-
-### 2. Releaseビルド環境を確認する
-
-Qt Creatorで次のReleaseビルドフォルダが作成済みである必要があります。
-
-```text
-build\Desktop_Qt_6_11_0_MinGW_64_bit-Release
-```
-
-Release構成がない場合は、Qt Creatorで `Desktop Qt 6.11.0 MinGW 64-bit` のRelease構成を作って、一度ビルドします。
-
-### 3. 配布用ZIPを作る
-
-プロジェクト内の次のファイルをダブルクリックします。
-
-```text
-make-release-zip.bat
-```
-
-このバッチは次の処理を行います。
-
-1. `TimeTable.exe` と `TimeTableUpdater.exe` をReleaseビルド
-2. `windeployqt` で必要なQt DLLとプラグインを配置
-3. 新しい空のステージングフォルダーに必要物だけを配置し、ZIP内容を検査
-4. `releases` フォルダへ配布用ZIPを作成
-
-作成されるファイル名：
-
-```text
-releases\TimeTable-vx.y.z-win64.zip
-```
-
-ZIP名のバージョンは `CMakeLists.txt` から自動取得されます。
-
-### 4. ZIPを確認する
-
-作成したZIPを別の一時フォルダへ展開し、少なくとも次を確認します。
-
-- `TimeTable.exe` が起動する
-- `TimeTableUpdater.exe` が入っている
-- QtのDLLと `platforms` などの必要なフォルダが入っている
-- `qpdf12.3.2\bin\qpdf.exe` とqpdfのDLL一式が入っている
-- 開発用ファイルや既存の `data`、`schedules` が入っていない
-
-`data`、`schedules`、`schedulePDF` は利用者の既存データを配布物で上書きしないため、ZIPから除外されます。
-
-### 5. Gitへ反映する
-
-次の内容をユーザーが実行します。
-
-1. 変更をコミット
-2. `master` をGitHubへプッシュ
-3. バージョンと同じタグを作成
-4. タグをGitHubへプッシュ
-
-例：
-
-```text
-コミット：vx.y.z 変更内容
-タグ：vx.y.z
-```
-
-### 6. GitHub Releaseを公開する
-
-GitHubの `ROMEKANA/TimeTable` リポジトリで新しいReleaseを作成します。
-
-- タグ：`vx.y.z`
-- Releaseタイトル：`vx.y.z`
-- 本文：主な変更内容と注意点
-- 添付ファイル：`TimeTable-vx.y.z-win64.zip`
-
-更新アプリは次のGitHub Releases APIから最新版を確認します。
-
-```text
-https://api.github.com/repos/ROMEKANA/TimeTable/releases/latest
-```
-
-Releaseを下書きのままにせず、公開済みにします。公開後、更新アプリから新しいバージョンとZIPが見つかることを確認します。
-
-## リリース時のチェックリスト
-
-- [ ] `CMakeLists.txt` のバージョンを更新した
-- [ ] コミットメッセージの先頭にバージョンを入れた
-- [ ] Debugビルドが成功した
-- [ ] Releaseビルドが成功した
-- [ ] ActionsのZIP作成・検査、または `make-release-zip.bat` が正常終了した
-- [ ] ZIPを別フォルダへ展開して起動確認した
-- [ ] ZIPに `qpdf12.3.2\bin\qpdf.exe` とqpdfのDLL一式が含まれている
-- [ ] ZIPに利用者データが含まれていない
-- [ ] コミットをGitHubへプッシュし、対象コミットに正しいタグがある（Actionsでは自動作成）
-- [ ] GitHub Releaseへ正しいZIPを添付した
-- [ ] GitHub Releaseを公開した
-- [ ] 更新アプリから最新版を確認できた
-
-## 注意
-
-- `build`、`releases`、実行ファイル、DLL、ZIPはGit管理対象外です。
-- `qpdf12.3.2` はGit管理対象外です。指導報告書PDFの分割に必要なため、Releaseビルドフォルダーへ配置し、配布ZIPに含まれていることを毎回確認します。
-- 手動用 `make-release-zip.bat` のQt関連パスはPC固有です。Qtの場所を変えた場合はバッチ先頭のパスを変更します。ActionsはPCのQtを使いません。
-- 通常のコード修正確認では、配布用ZIPを作成しません。リリースするときだけバッチを実行します。
-- 手動のZIP作成で同じバージョンのZIPが既に存在する場合は停止します。作り直す場合は、既存ZIPとSHA256ファイルを別の場所へ移してから再実行します。
-- 既知の問題や完成前の確認事項は `AGENTS.md` に記録されています。
+開発PCで保管したZIPを非常時に手動公開する場合は、GitHubで配布対象のコミットに対応する `vx.y.z` タグを選び、ZIPとSHA256ファイルを添付します。ZIPの記録とタグが同じコミットを指すことを確認してください。未コミットの変更を含むZIPを使う場合は、対象コミットから作り直してください。公開後はUpdaterから最新版を取得できることを確認します。
 
 ## マニュアルの編集・配布
 

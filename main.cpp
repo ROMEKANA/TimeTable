@@ -123,8 +123,10 @@ int main(int argc, char *argv[])
     QApplication a(argc, argv);
     QCoreApplication::setApplicationName("TimeTable");
     QCoreApplication::setApplicationVersion(TIMETABLE_VERSION);
+    const QString updateLockPath = QCoreApplication::applicationDirPath() + "/.timetable-update.lock";
     QLockFile instanceLock(QCoreApplication::applicationDirPath() + "/.timetable.lock");
-    if (QFileInfo::exists(QCoreApplication::applicationDirPath() + "/.timetable-update.lock") || !instanceLock.tryLock(0))
+    // 起動用ロックの取得中に更新が始まった場合も、利用者データを開く前に停止する。
+    if (QFileInfo::exists(updateLockPath) || !instanceLock.tryLock(0) || QFileInfo::exists(updateLockPath))
     {
         QMessageBox::warning(nullptr, "起動できません", "同じ保存先のTimeTableが既に起動中、更新中、または起動用ロックを作成できません。先に開いたアプリを確認してください。");
         return 1;

@@ -1,0 +1,225 @@
+﻿# 本番フォルダーの既存ファイルを検査し、ハッシュが異なる配布物だけを置き換える。
+function Get-DeploymentItem([string]$path) {
+    try {
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+    } catch [Management.Automation.ItemNotFoundException] {
+        return
+    }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "リンクまたは再解析ポイントを配布に使用できません。実体のあるフォルダーを指定してください。 $path"
+    }
+    return $item
+}
+
+function Get-ProductionRoot([string]$path, [string]$projectRoot) {
+    if ($path -notmatch '^[a-z]:[\\/]' -or $path -match '[~*?]' -or $path -match '(?:^|[\\/])\.{1,2}(?:[\\/]|$)|[ .](?:[\\/]|$)') {
+        throw '配布先にはドライブ名から始まる実フォルダーの絶対パスを指定してください。'
+    }
+    $root = [IO.Path]::GetFullPath($path).TrimEnd('\')
+    if ($projectRoot.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) {
+        throw "開発フォルダーを含むフォルダーには配布できません。 $root"
+    }
+    $forbiddenRoots = @($projectRoot)
+    if ($env:LOCALAPPDATA) { $forbiddenRoots += (Join-Path $env:LOCALAPPDATA 'TimeTable') }
+    foreach ($forbiddenRoot in $forbiddenRoots) {
+        if ($forbiddenRoot -and ($root -eq $forbiddenRoot -or $root.StartsWith("$forbiddenRoot\", [StringComparison]::OrdinalIgnoreCase))) {
+            throw "開発フォルダーまたは端末設定フォルダーには配布できません。 $root"
+        }
+    }
+    if ($root -match '^[a-z]:$') { throw 'ドライブ直下には配布できません。' }
+    for ($parent = [IO.DirectoryInfo]::new($root); $null -ne $parent.Parent; $parent = $parent.Parent) {
+        $folder = Get-DeploymentItem $parent.FullName
+        if (!$folder -or !$folder.PSIsContainer) { throw "配布先フォルダーがありません。 $($parent.FullName)" }
+        foreach ($marker in @('.git', 'CMakeLists.txt', 'CMakeCache.txt', 'build.ninja')) {
+            if (Test-Path -LiteralPath (Join-Path $parent.FullName $marker)) { throw "開発用フォルダーには配布できません。 $($parent.FullName)" }
+        }
+    }
+    foreach ($name in (Get-RequiredInstalledFiles)) {
+        $item = Get-DeploymentTarget $root $name
+        if (!$item -or $item.Length -eq 0) { throw "TimeTableのインストール先として確認できません。必須ファイル $name がありません。 $root" }
+    }
+    return $root
+}
+
+function Get-DeploymentTarget([string]$root, [string]$relative) {
+    # ZIPの検査と別に、書き込み先と途中のフォルダーに対して同じ制限を適用する。
+    if ((Get-ReleasePathKind $relative) -ne 'Payload') { throw "配布対象外のパスです。 $relative" }
+    $parts = $relative.Split('/')
+    $path = $root
+    for ($i = 0; $i -lt $parts.Count; $i++) {
+        $path = Join-Path $path $parts[$i]
+        $item = Get-DeploymentItem $path
+        if (!$item) { return }
+        if ($item.PSIsContainer -ne ($i -lt $parts.Count - 1)) { throw "配布先のファイルとフォルダーが衝突しています。 $path" }
+    }
+    return $item
+}
+
+function Assert-ProductionIdle([string]$root) {
+    if (Get-DeploymentItem (Join-Path $root '.timetable.lock')) {
+        throw '起動用ロックがあります。塾側と開発PCでTimeTableが終了していることを確認してください。'
+    }
+    foreach ($process in (Get-Process -Name TimeTable, TimeTableUpdater -ErrorAction SilentlyContinue)) {
+        $processPath = $process.Path
+        if (!$processPath -or [IO.Path]::GetDirectoryName($processPath) -eq $root) {
+            throw "このPCでTimeTableまたはUpdaterが起動中です。配布先を使用していないことを確認し、アプリを閉じてください。 PID $($process.Id)"
+        }
+    }
+}
+
+function Get-InstalledVersion([string]$exe) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+    if ($info.ProductName -eq 'TimeTable' -and $info.ProductVersion -match '^[0-9]+\.[0-9]+\.[0-9]+$') {
+        return [version]$info.ProductVersion
+    }
+}
+
+function New-DeploymentPlan([string]$root, $files) {
+    foreach ($file in ($files | Sort-Object @{ Expression = { $_.Path -ieq 'TimeTable.exe' } }, Path)) {
+        $target = Get-DeploymentTarget $root $file.Path
+        $before = if ($target) { Get-PackageHash $target.FullName }
+        [pscustomobject]@{ Path = $file.Path; Hash = $file.Hash; Before = $before }
+    }
+}
+
+# 置き換え前に同じドライブへ書き込み、コピーとSHA256照合に成功したファイルを切り替える。
+function Set-DeploymentFile([string]$source, [string]$target, [string]$temporary, [string]$hash, [bool]$replace) {
+    $input = [IO.File]::OpenRead($source)
+    try {
+        $output = [IO.File]::Open($temporary, 'CreateNew', 'Write', 'None')
+        try { $input.CopyTo($output); $output.Flush($true) } finally { $output.Dispose() }
+    } finally {
+        $input.Dispose()
+    }
+    if ((Get-PackageHash $temporary) -ne $hash) { throw "一時ファイルのSHA256が一致しません。 $target" }
+    if ($replace) {
+        [IO.File]::Replace($temporary, $target, [NullString]::Value)
+    } else {
+        [IO.File]::Move($temporary, $target)
+    }
+}
+
+function Invoke-DeploymentChanges([string]$root, [string]$projectRoot, [string]$work, $plan, [hashtable]$state) {
+    $changes = @($plan | Where-Object { $_.Before -ne $_.Hash })
+    $lockFile = Join-Path $root '.timetable-update.lock'
+    $transaction = [IO.Path]::GetFileName($work)
+    $temporary = Join-Path $root ".timetable-deploy-$transaction.tmp"
+    $backup = Join-Path $work 'original-app'
+    $journal = Join-Path $work 'recovery.json'
+    $attempted = [Collections.Generic.List[object]]::new()
+    $created = [Collections.Generic.List[string]]::new()
+    $missing = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $committed = $false
+
+    # Updaterと共通のマーカーを排他的に作る。既存のマーカーは回収しない。
+    $null = Get-ProductionRoot $root $projectRoot
+    try {
+        $lock = [IO.File]::Open($lockFile, 'CreateNew', 'Write', 'None')
+    } catch {
+        throw "更新ロックを作成できません。更新中・前回の異常終了・配布先の書き込み権限を確認してください。 $lockFile / $($_.Exception.Message)"
+    }
+    try {
+        $marker = [Text.Encoding]::UTF8.GetBytes("TimeTable local deployment $transaction")
+        $lock.Write($marker, 0, $marker.Length)
+        $lock.Flush($true)
+        Assert-ProductionIdle $root
+
+        # 承認済みの比較結果を再確認し、上書き対象をすべて退避してから更新を始める。
+        foreach ($item in $plan) {
+            $existing = Get-DeploymentTarget $root $item.Path
+            $current = if ($existing) { Get-PackageHash $existing.FullName }
+            if ($current -ne $item.Before) { throw "比較後に配布先の内容が変わりました。再度確認してください。 $($item.Path)" }
+            if ($item.Before -eq $item.Hash) { continue }
+            if ($existing) {
+                $probe = [IO.File]::Open($existing.FullName, 'Open', 'ReadWrite', 'None')
+                $probe.Dispose()
+                $old = Join-Path $backup $item.Path
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($old)) | Out-Null
+                [IO.File]::Copy($existing.FullName, $old)
+                if ((Get-PackageHash $old) -ne $item.Before) { throw "バックアップのSHA256が一致しません。 $old" }
+            } else {
+                $parent = [IO.Path]::GetDirectoryName((Join-Path $root $item.Path))
+                while (!(Get-DeploymentItem $parent)) {
+                    $null = $missing.Add($parent)
+                    $parent = [IO.Path]::GetDirectoryName($parent)
+                }
+            }
+        }
+        # 異常終了でも元のSHA256・更新後のSHA256・新規追加・退避場所を確認できる。
+        $directories = @($missing | Sort-Object Length)
+        $record = @{ Target = $root; Backup = $backup; TemporaryFile = $temporary; Files = $changes; NewDirectories = $directories }
+        [IO.File]::WriteAllText($journal, ($record | ConvertTo-Json -Depth 4))
+        $journalStream = [IO.File]::Open($journal, 'Open', 'Write', 'Read')
+        try { $journalStream.Flush($true) } finally { $journalStream.Dispose() }
+        $state.KeepWork = $true
+        Write-Host "更新前の確認・退避完了。復旧情報 $journal"
+        Assert-ProductionIdle $root
+
+        foreach ($directory in $directories) {
+            if (Get-DeploymentItem $directory) { throw "比較後に配布先のフォルダーが追加されました。 $directory" }
+            [IO.Directory]::CreateDirectory($directory) | Out-Null
+            $created.Add($directory)
+        }
+        foreach ($item in $changes) {
+            $target = Join-Path $root $item.Path
+            $existing = Get-DeploymentTarget $root $item.Path
+            $current = if ($existing) { Get-PackageHash $target }
+            if ($current -ne $item.Before) { throw "更新直前に配布先の内容が変わりました。 $target" }
+            $attempted.Add($item)
+            Set-DeploymentFile (Join-Path "$work/extract" $item.Path) $target $temporary $item.Hash ([bool]$item.Before)
+        }
+        foreach ($item in $plan) {
+            $existing = Get-DeploymentTarget $root $item.Path
+            if (!$existing -or (Get-PackageHash $existing.FullName) -ne $item.Hash) { throw "更新後のSHA256が一致しません。 $($item.Path)" }
+        }
+        $committed = $true
+        $state.KeepWork = $false
+    } catch {
+        $failure = $_.Exception.Message
+        $rollbackErrors = [Collections.Generic.List[string]]::new()
+        # 一時ファイルを片付け、試行済みの置換だけを逆順で元に戻す。
+        try { [IO.File]::Delete($temporary) } catch { $rollbackErrors.Add($_.Exception.Message) }
+        for ($i = $attempted.Count - 1; $i -ge 0; $i--) {
+            $item = $attempted[$i]
+            try {
+                $target = Join-Path $root $item.Path
+                $existing = Get-DeploymentTarget $root $item.Path
+                $current = if ($existing) { Get-PackageHash $target }
+                if ($current -eq $item.Before) { continue }
+                if ($existing -and $current -ne $item.Hash) { throw '配布時に記録したSHA256と異なります。手動で確認してください。' }
+                if ($item.Before) {
+                    # 置換エラーで旧ファイル名が失われた場合も、検証済みの退避から戻す。
+                    Set-DeploymentFile (Join-Path $backup $item.Path) $target $temporary $item.Before ([bool]$existing)
+                    if ((Get-PackageHash $target) -ne $item.Before) { throw '復元後のSHA256が一致しません。' }
+                } else {
+                    [IO.File]::Delete($target)
+                    if (Get-DeploymentItem $target) { throw '新規ファイルの取り消しを確認できません。' }
+                }
+            } catch {
+                $rollbackErrors.Add("$($item.Path) / $($_.Exception.Message)")
+                try { [IO.File]::Delete($temporary) } catch { $rollbackErrors.Add($_.Exception.Message) }
+            }
+        }
+        for ($i = $created.Count - 1; $i -ge 0; $i--) {
+            try { [IO.Directory]::Delete($created[$i], $false) } catch { $rollbackErrors.Add($_.Exception.Message) }
+        }
+        $state.KeepWork = $rollbackErrors.Count -gt 0
+        if ($state.KeepWork) {
+            throw "更新と自動復旧に失敗しました。$failure`n$($rollbackErrors -join "`n")`n更新ロックを保持します。復旧情報 $journal / 退避先 $backup"
+        }
+        if ($attempted.Count -or $created.Count) { throw "更新失敗。変更をロールバックしました。 $failure" }
+        throw "更新前に中止しました。アプリ配布ファイルの変更は0件です。 $failure"
+    } finally {
+        $lock.Dispose()
+        if (!$state.KeepWork) {
+            try {
+                [IO.File]::Delete($lockFile)
+            } catch {
+                $state.KeepWork = $true
+                if ($committed) { Write-Warning '配布ファイルの書き込みと検証は完了しました。' }
+                Write-Warning "更新ロックを削除できません。 $lockFile / 復旧情報 $journal / $($_.Exception.Message)"
+                if ($committed) { throw '更新ロックが残っています。同期後の起動前に復旧手順を確認してください。' }
+            }
+        }
+    }
+}

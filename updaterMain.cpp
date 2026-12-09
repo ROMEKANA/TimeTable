@@ -697,6 +697,13 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName("TimeTableUpdater");
     QApplication::setApplicationVersion(kCurrentVersion);
 
+    // ローカル配布とGitHub更新で同じマーカーを確認する。
+    if (QFileInfo::exists(QCoreApplication::applicationDirPath() + "/.timetable-update.lock"))
+    {
+        QMessageBox::warning(nullptr, "起動できません", "TimeTableを更新中です。更新と同期が完了してから開いてください。");
+        return 1;
+    }
+
     UpdaterDialog dialog;
     dialog.show();
 
