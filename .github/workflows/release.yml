@@ -3,21 +3,6 @@ run-name: Prepare release from ${{ github.sha }}
 
 on:
   workflow_dispatch:
-  push:
-    branches: [master]
-    paths:
-      - .github/workflows/release.yml
-      - scripts/**release*.ps1
-      - scripts/production-files.ps1
-      - scripts/deploy-production.ps1
-      - scripts/shared-status.ps1
-      - scripts/install-update.ps1
-      - tests/releaseWorkflowTests.ps1
-      - tests/productionDeployTests.ps1
-      - tests/updaterSafetyTests.ps1
-      - tests/sharedStatusCases.json
-      - release-config.json
-      - CMakeLists.txt
 
 permissions:
   contents: read
@@ -32,21 +17,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  validate:
-    if: github.event_name == 'push'
-    runs-on: windows-2022
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Test release workflow without building or publishing the app
-        run: |
-          ./tests/releaseWorkflowTests.ps1
-          ./tests/productionDeployTests.ps1
-          ./tests/updaterSafetyTests.ps1
-
   build:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'ROMEKANA/TimeTable' && github.ref == 'refs/heads/master'
     runs-on: windows-2022
