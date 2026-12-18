@@ -497,6 +497,76 @@ void exerciseMemoEditor(const QString &studentsPath, const QString &weekPath, co
     check(read(studentsPath) == beforeCopy, "week copy leaves shared memos unchanged");
 }
 
+// 通知文と送信済みの更新を、一覧・セル操作・週保存の入口から確認する。
+void exerciseStudentScheduleSending(const QString &weekPath, const QString &nextWeekPath)
+{
+    const QString local = QCoreApplication::applicationDirPath() + "/local";
+    const auto sent = [&weekPath]()
+    {
+        const auto root = QJsonDocument::fromJson(read(weekPath)).object();
+        return StudentSchedule::SentStudents::fromJson(root.value("sentStudents").toObject());
+    };
+    {
+        MainWindow window(weekPath, nullptr, local);
+        auto &tabs = widget<QTabWidget>(window, "mainTabWidget");
+        auto &list = widget<QListView>(window, "studentScheduleListView");
+        tabs.setCurrentWidget(&widget<QWidget>(window, "studentScheduleTab"));
+        list.selectionModel()->select(list.model()->index(0, 0), QItemSelectionModel::ClearAndSelect);
+        const QString text = widget<QTextEdit>(window, "studentScheduleTabOutputTextEdit").toPlainText();
+        check(text.contains("09/07 月曜日 1限目 国語\n09/08 火曜日 1限目 国語"),
+              "recipient A sees ordered notification lines");
+        list.selectionModel()->select(list.model()->index(1, 0), QItemSelectionModel::Select);
+        widget<QPushButton>(window, "studentScheduleSentButton").click();
+        widget<QPushButton>(window, "scheduleEditModeButton").click();
+        widget<QPushButton>(window, "saveScheduleButton").click();
+        check(sent().contains("中1", "A") && sent().contains("中1", "B"), "both recipients saved");
+    }
+    MainWindow window(weekPath, nullptr, local);
+    const auto button = [&window](const char *id) -> QPushButton & { return widget<QPushButton>(window, id); };
+    auto &tabs = widget<QTabWidget>(window, "mainTabWidget");
+    const int firstTab = tabs.currentIndex();
+    tabs.setCurrentWidget(&widget<QWidget>(window, "studentScheduleTab"));
+    auto &list = widget<QListView>(window, "studentScheduleListView");
+    check(list.model()->index(0, 0).data(Qt::CheckStateRole).toInt() == Qt::Checked, "reloaded sent status");
+    tabs.setCurrentIndex(firstTab);
+    button("scheduleEditModeButton").click();
+
+    auto &table = widget<QTableWidget>(window, "scheduleTable");
+    table.setCurrentCell(0, 0);
+    button("cutCellButton").click();
+    table.setCurrentCell(1, 1);
+    button("pasteCellButton").click();
+    button("saveScheduleButton").click();
+    check(sent().contains("中1", "A") && sent().contains("中1", "B"), "same time cut/paste keeps both statuses");
+
+    widget<QComboBox>(window, "student1SubjectComboBox").setCurrentText("数学");
+    button("applyCellButton").click();
+    button("saveScheduleButton").click();
+    check(!sent().contains("中1", "A") && sent().contains("中1", "B"), "changed subject clears only A");
+    button("undoButton").click();
+    button("redoButton").click();
+    button("saveScheduleButton").click();
+    check(!sent().contains("中1", "A") && sent().contains("中1", "B"), "undo and redo do not restore sent status");
+
+    table.setCurrentCell(0, 1);
+    button("cutCellButton").click();
+    button("saveScheduleButton").click();
+    table.setCurrentCell(0, 0);
+    button("pasteCellButton").click();
+    button("saveScheduleButton").click();
+    check(sent().students().isEmpty(), "save between cut and paste ends sent restoration");
+    tabs.setCurrentWidget(&widget<QWidget>(window, "studentScheduleTab"));
+    list.selectionModel()->select(list.model()->index(0, 0), QItemSelectionModel::ClearAndSelect);
+    button("studentScheduleSentButton").click();
+    tabs.setCurrentIndex(firstTab);
+    button("saveScheduleButton").click();
+    answerDialog(QMessageBox::Yes);
+    button("copyToThisWeek").click();
+    check(sent().contains("中1", "A"), "week copy keeps source status");
+    check(!QJsonDocument::fromJson(read(nextWeekPath)).object().contains("sentStudents"),
+          "week copy omits sent status from destination");
+}
+
 // 実画面を開かず、タブのクリックとホイールをQtの通常の入力経路へ送る。
 void exerciseTabNavigation(const QString &base, const QString &weekPath)
 {
@@ -1533,6 +1603,11 @@ int runIsolated(const QStringList &arguments)
     if (arguments.contains("--edit-mode"))
     {
         exerciseEditMode(base, studentsPath, weekPath);
+        return 0;
+    }
+    if (arguments.contains("--student-schedule-sending"))
+    {
+        exerciseStudentScheduleSending(weekPath, nextWeekPath);
         return 0;
     }
     if (arguments.contains("--student-list-print"))

@@ -249,16 +249,8 @@ void MainWindow::clearChangedStudentSchedules(const QVector<LessonRecord> &befor
     const auto recipients = sentStudents.students();
     if (recipients.isEmpty()) return;
 
-    const auto after = scheduleEntries();
-    for (const auto &[grade, name] : recipients)
-    {
-        QStringList oldLines = studentScheduleLines(before, grade, name);
-        QStringList newLines = studentScheduleLines(after, grade, name);
-        oldLines.sort();
-        newLines.sort();
-        // 講師列や生徒枠の前後関係で並びだけが変わっても送信状態を保つ。
-        if (oldLines != newLines) sentStudents.remove(grade, name);
-    }
+    const auto changed = StudentSchedule::changedRecipients(before, scheduleEntries(), recipients);
+    for (const auto &[grade, name] : changed) sentStudents.remove(grade, name);
 }
 
 // 指定した時間割を現在の曜日・時限で授業記録の一覧に変換する

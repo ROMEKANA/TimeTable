@@ -72,6 +72,21 @@ int main()
     check(loaded.contains("中1", "田中 太郎") && !loaded.contains("中2", "田中 太郎"), "grade is part of student identity");
     check(!loaded.toJson().contains("中2") && SentStudents::fromJson({}).students().isEmpty(), "empty grades and legacy data");
 
+    const LessonRecord math{start, "月曜日", "1限", "T1", "田中 太郎", "中1", "数学", 0, 0, 0, 0};
+    LessonRecord english = math;
+    english.subject = "英語";
+    english.day = " 月 ";
+    LessonRecord otherGrade = math;
+    otherGrade.studentGrade = "中2";
+    check(lines({english, math, otherGrade}, "中1", "田中 太郎", " ") ==
+              QStringList{"12/07 月曜日 1限 英語", "12/07 月曜日 1限 数学"}, "weekday suffix and input order");
+    check(lines({english, math, otherGrade}, "中1", "田中 太郎", "数学") ==
+              QStringList{"12/07 月曜日 1限 数学"}, "exact subject and grade filter");
+    check(changedRecipients({math, english, otherGrade}, {english, math, otherGrade}, loaded.students()).isEmpty(),
+          "reordering does not change notification");
+    check(changedRecipients({math, english, otherGrade}, {math, math, english, otherGrade}, sent.students()) ==
+              QList<Student>{{"中1", "田中 太郎"}}, "duplicate counts change only the affected grade");
+
     check(surname(" 田中 太郎 ") == "田中" && surname("田中　花子") == "田中" && surname("田中　花子 子") == "田中",
           "first halfwidth or fullwidth space separates surname");
     check(surname("田中太郎").isEmpty() && surname("田中　").isEmpty(), "names without a separator are not inferred");

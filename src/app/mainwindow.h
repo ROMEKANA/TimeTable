@@ -41,35 +41,6 @@ namespace Ui
 }
 QT_END_NAMESPACE
 
-struct LessonData
-{
-    QString studentName;
-    QString studentGrade;
-    QString subject;
-    int maxStudents = 0;
-};
-
-struct LessonRecord
-{
-    QDate date;
-    QString day;
-    QString period;
-    QString teacherName;
-    QString studentName;
-    QString studentGrade;
-    QString subject;
-    int dayIndex;
-    int teacherIndex;
-    int periodIndex;
-    int studentIndex;
-
-    // 学年と氏名の両方で生徒を照合する
-    bool belongsToStudent(const QString &grade, const QString &name) const
-    {
-        return studentGrade == grade && studentName == name;
-    }
-};
-
 struct TeacherScheduleBlock
 {
     QDate date;
@@ -86,12 +57,6 @@ struct CellEditCommand
     int column;
     LessonData before;
     LessonData after;
-};
-
-struct TeacherColumn
-{
-    QString teacherName;
-    QVector<QVector<LessonData>> lessons;
 };
 
 struct StudentSubjectData
@@ -634,7 +599,6 @@ private:
     QString studentScheduleText(const QString &grade, const QString &studentName, const QString &subjectName, const QDate &startDate, const QDate &endDate) const; // 指定期間の生徒予定表のコピー用テキストを作る
     QString studentScheduleTextForEntries(QVector<LessonRecord> entries, const QString &grade, const QString &studentName, const QString &subjectName, const QDate &startDate, const QDate &endDate) const; // 授業一覧と対象期間からテンプレートを適用した生徒予定表を作る
     QString studentScheduleTextForEntries(QVector<LessonRecord> entries, const QList<StudentSchedule::Student> &students, const QString &subjectName, const QDate &startDate, const QDate &endDate) const; // 複数の生徒を1通の予定表へまとめる
-    QStringList studentScheduleLines(const QVector<LessonRecord> &entries, const QString &grade, const QString &studentName, const QString &subjectName = {}) const; // 生徒へ通知する授業行を抽出する
     int totalScheduleTeacherColumns() const; // 全曜日の講師列数合計を返す
     QRectF schedulePrintContentRect(QPrinter *printer) const; // 時間割印刷の描画範囲を計算する
     qreal schedulePrintLineWidth(QPainter *painter, int width) const; // 印刷設定に合わせた線幅を計算する

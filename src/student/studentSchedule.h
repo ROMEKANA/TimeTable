@@ -1,6 +1,8 @@
 #ifndef STUDENTSCHEDULE_H
 #define STUDENTSCHEDULE_H
 
+#include "../schedule/lesson.h"
+
 #include <QDate>
 #include <QJsonObject>
 #include <QMap>
@@ -37,6 +39,10 @@ namespace StudentSchedule
         QMap<QString, QStringList> byGrade;
     };
 
+    QStringList lines(const QVector<LessonRecord> &entries, const QString &grade,
+                      const QString &studentName, const QString &subjectName = {});
+    QList<Student> changedRecipients(const QVector<LessonRecord> &before, const QVector<LessonRecord> &after,
+                                     const QList<Student> &recipients);
     QString surname(const QString &name);
 }
 

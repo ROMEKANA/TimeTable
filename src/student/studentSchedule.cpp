@@ -166,3 +166,48 @@ QString StudentSchedule::surname(const QString &name)
     if (space < 1 || fullName.mid(space + 1).trimmed().isEmpty()) return {};
     return fullName.left(space);
 }
+
+// 指定された生徒・教科の授業を、通知で使う日付・時限・教科の行へ変換する。
+QStringList StudentSchedule::lines(const QVector<LessonRecord> &entries, const QString &grade,
+                                   const QString &studentName, const QString &subjectName)
+{
+    QStringList lines;
+
+    for (const LessonRecord &entry : entries)
+    {
+        if (!entry.belongsToStudent(grade, studentName))
+        {
+            continue;
+        }
+
+        if (!subjectName.trimmed().isEmpty() &&
+            entry.subject != subjectName)
+        {
+            continue;
+        }
+
+        lines << QString("%1 %2 %3 %4")
+                     .arg(entry.date.toString("MM/dd"))
+                     .arg(scheduleDayNameText(entry.day))
+                     .arg(entry.period)
+                     .arg(entry.subject.trimmed());
+    }
+
+    return lines;
+}
+
+// 表示順を除いた通知行と重複数で、送信済みを解除する生徒を求める。
+QList<StudentSchedule::Student> StudentSchedule::changedRecipients(const QVector<LessonRecord> &before,
+    const QVector<LessonRecord> &after, const QList<Student> &recipients)
+{
+    QList<Student> changed;
+    for (const auto &[grade, name] : recipients)
+    {
+        QStringList oldLines = lines(before, grade, name);
+        QStringList newLines = lines(after, grade, name);
+        oldLines.sort();
+        newLines.sort();
+        if (oldLines != newLines) changed.append({grade, name});
+    }
+    return changed;
+}

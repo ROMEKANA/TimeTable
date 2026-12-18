@@ -85,19 +85,6 @@ namespace
         return QLocale(QLocale::Japanese, QLocale::Japan).toString(amount);
     }
 
-    // 曜日名の末尾に必要なら「曜日」を補う
-    QString dayNameText(const QString &day)
-    {
-        const QString trimmed = day.trimmed();
-
-        if (trimmed.isEmpty() || trimmed.endsWith("曜日"))
-        {
-            return trimmed;
-        }
-
-        return trimmed + "曜日";
-    }
-
     // ファイル名に使用できない文字を置換し、空なら既定名を返す
     QString fileNameComponent(QString text)
     {
@@ -2192,35 +2179,6 @@ QString MainWindow::studentScheduleText(
         endDate);
 }
 
-// 指定された生徒・教科の授業を、通知で使う日付・時限・教科の行へ変換する。
-QStringList MainWindow::studentScheduleLines(const QVector<LessonRecord> &entries, const QString &grade,
-                                            const QString &studentName, const QString &subjectName) const
-{
-    QStringList lines;
-
-    for (const LessonRecord &entry : entries)
-    {
-        if (!entry.belongsToStudent(grade, studentName))
-        {
-            continue;
-        }
-
-        if (!subjectName.trimmed().isEmpty() &&
-            entry.subject != subjectName)
-        {
-            continue;
-        }
-
-        lines << QString("%1 %2 %3 %4")
-                     .arg(entry.date.toString("MM/dd"))
-                     .arg(dayNameText(entry.day))
-                     .arg(entry.period)
-                     .arg(entry.subject.trimmed());
-    }
-
-    return lines;
-}
-
 // 単独出力も同じ文面生成処理を使う。
 QString MainWindow::studentScheduleTextForEntries(QVector<LessonRecord> entries, const QString &grade,
                                                  const QString &studentName, const QString &subjectName,
@@ -2240,7 +2198,7 @@ QString MainWindow::studentScheduleTextForEntries(QVector<LessonRecord> entries,
     QList<QPair<QString, QString>> sections;
     for (const auto &[grade, studentName] : students)
     {
-        const QStringList lines = studentScheduleLines(entries, grade, studentName, subjectName);
+        const QStringList lines = StudentSchedule::lines(entries, grade, studentName, subjectName);
         if (!lines.isEmpty())
             sections.append({studentNameWithHonorific(grade, studentName, false), lines.join('\n')});
     }
@@ -2417,7 +2375,7 @@ QString MainWindow::teacherScheduleText(
             currentDate = entry.date;
             lines << QString("%1（%2）")
                          .arg(entry.date.toString("MM/dd"))
-                         .arg(dayNameText(entry.day));
+                         .arg(scheduleDayNameText(entry.day));
         }
 
         lines << QString("%1 %2 %3 %4")
@@ -2518,7 +2476,7 @@ void MainWindow::renderTeacherDailyReportForPrint(
     auto drawPageHeader = [&]()
     {
         const QString dayText =
-            dayNameText(QStringList{"月", "火", "水", "木", "金", "土", "日"}.value(date.dayOfWeek() - 1));
+            scheduleDayNameText(QStringList{"月", "火", "水", "木", "金", "土", "日"}.value(date.dayOfWeek() - 1));
         drawText(
             QRectF(area.left(), area.top(), area.width(), 50 * scale),
             QString("%1 授業予定　%2")
@@ -2549,7 +2507,7 @@ void MainWindow::renderTeacherDailyReportForPrint(
         return QString("%1%2（%3）\n　　　　　%4 %5")
             .arg(prefix)
             .arg(entry.date.toString("M/d"))
-            .arg(dayNameText(entry.day))
+            .arg(scheduleDayNameText(entry.day))
             .arg(entry.period)
             .arg(entry.subject.trimmed());
     };
