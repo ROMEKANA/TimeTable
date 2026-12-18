@@ -70,6 +70,28 @@ struct EditModeTest
     static bool locked(const MainWindow &window) { return window.scheduleEditLocked; }
 };
 
+// 選択ダイアログに依存せず、帳票が使う集計とPDF保存を組み合わせて確かめる。
+struct ReportOutputTest
+{
+    static auto salaryDefaults(const MainWindow &window, const QDate &month)
+    {
+        return window.salaryDailyPayDefaults("T1", month);
+    }
+
+    static bool salaryPdf(MainWindow &window, const QDate &month,
+                          const QVector<TeacherDailyPayData> &daily, const QString &target)
+    {
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        printer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), QPageLayout::Portrait, QMarginsF(8, 8, 8, 8)));
+        return window.renderPdfToFile(&printer, target, [&](QPrinter *output)
+        {
+            window.renderSalaryStatementForPrint(output, "T1", month, {120, -10}, daily);
+            return true;
+        });
+    }
+};
+
 namespace
 {
 void check(bool passed, const char *message)
@@ -565,6 +587,79 @@ void exerciseStudentScheduleSending(const QString &weekPath, const QString &next
     check(sent().contains("中1", "A"), "week copy keeps source status");
     check(!QJsonDocument::fromJson(read(nextWeekPath)).object().contains("sentStudents"),
           "week copy omits sent status from destination");
+}
+
+// 月初の並び、同名講師の列、日別調整と読込失敗を実データなしで比較する。
+void exerciseSalary(const QString &base, const QString &weekPath)
+{
+    put(base + "/data/master.json", R"({"salaryTransportPay":400})");
+    const QString priorWeek = base + "/schedules/2026-08-31.schedule";
+    const auto lesson = [](const QString &name, const QString &grade, const QString &subject)
+    {
+        return QJsonObject{{"studentName", name}, {"studentGrade", grade}, {"subject", subject}};
+    };
+    const auto column = [](const QString &teacher, const QJsonArray &students)
+    {
+        return QJsonObject{{"teacherName", teacher}, {"lessons", QJsonArray{QJsonValue(students)}}};
+    };
+    const auto week = [](const char *monday, const QJsonArray &days, const QJsonArray &columns)
+    {
+        return QJsonDocument(QJsonObject{{"version", 5}, {"monday", monday}, {"days", days},
+            {"periods", QJsonArray{"1限目"}}, {"schedule", columns}}).toJson(QJsonDocument::Compact);
+    };
+    const auto math = lesson("A", "高1", "数学");
+    const auto english = lesson("B", "中1", "英語");
+    const auto single = column("T1", {english});
+    put(priorWeek, week("2026-08-31", {"月", "火"}, {QJsonArray{single}, QJsonArray{single}}));
+    put(base + "/schedules/2026-09-14.schedule", week("2026-09-14", {"月"},
+        {QJsonValue(QJsonArray{column("Other", {english})})}));
+    put(weekPath, week("2026-09-07", {"月"}, {QJsonValue(QJsonArray{
+        column("T1", {math, english}), single, column("Other", {lesson("C", "中1", "")})})}));
+    check(DataIntegrity::validDocument(read(weekPath), "schedule"), "salary fixture week is valid");
+    check(DataIntegrity::validDocument(read(priorWeek), "schedule"), "salary fixture cross-month week is valid");
+
+    QTimer warningsTimer;
+    int warnings = 0;
+    bool expectWarnings = false;
+    QObject::connect(&warningsTimer, &QTimer::timeout, [&]()
+    {
+        auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        check(expectWarnings && dialog->button(QMessageBox::Ok),
+              qPrintable("unexpected salary dialog: " + dialog->windowTitle() + " " + dialog->text()));
+        ++warnings;
+        dialog->button(QMessageBox::Ok)->click();
+    });
+    warningsTimer.start(10);
+    MainWindow window(weekPath, nullptr, base + "/local");
+    const QDate month(2026, 9, 1);
+    auto daily = ReportOutputTest::salaryDefaults(window, month);
+    check(daily.size() == 30 && daily.at(0).lessonCount == 1 && daily.at(0).transportPay == 400,
+          "salary defaults include the September part of a cross-month week");
+    check(daily.at(6).lessonCount == 2 && daily.at(6).highSchoolStudentCount == 1 &&
+          daily.at(6).transportPay == 400 && daily.at(7).transportPay == 0,
+          "separate teacher columns, high school allowance and workday transport");
+    daily[6].highSchoolStudentCount = 2;
+    daily[6].businessPay = 300;
+    daily[6].transportPay = 111;
+
+    const QString path = base + "/salary.pdf";
+    check(ReportOutputTest::salaryPdf(window, month, daily, path), "salary PDF saved");
+    QPdfDocument pdf;
+    check(pdf.load(path) == QPdfDocument::Error::None && pdf.pageCount() == 1, "salary renders one page");
+    const QString contents = pdf.getAllText(0).text();
+    check(contents.contains("1,400") && contents.contains("4,411") &&
+          contents.contains("5,811") && contents.contains("5,691"),
+          qPrintable("daily subtotals, gross pay and post-deduction pay: " + contents));
+    pdf.close();
+
+    const QByteArray savedPdf = read(path);
+    put(priorWeek, "broken JSON");
+    expectWarnings = true;
+    check(ReportOutputTest::salaryDefaults(window, month).isEmpty(), "corrupt week blocks salary defaults");
+    check(!ReportOutputTest::salaryPdf(window, month, daily, path), "corrupt week blocks rendering");
+    check(warnings > 0 && read(path) == savedPdf && read(priorWeek) == "broken JSON",
+          "report failure preserves the existing PDF and corrupt source");
 }
 
 // 実画面を開かず、タブのクリックとホイールをQtの通常の入力経路へ送る。
@@ -1608,6 +1703,11 @@ int runIsolated(const QStringList &arguments)
     if (arguments.contains("--student-schedule-sending"))
     {
         exerciseStudentScheduleSending(weekPath, nextWeekPath);
+        return 0;
+    }
+    if (arguments.contains("--salary"))
+    {
+        exerciseSalary(base, weekPath);
         return 0;
     }
     if (arguments.contains("--student-list-print"))

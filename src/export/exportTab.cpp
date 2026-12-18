@@ -56,29 +56,6 @@
 
 namespace
 {
-    // 給与明細の1日分の集計データ
-    struct SalaryDaySummary
-    {
-        int oneOnTwoCount = 0;
-        int oneOnOneCount = 0;
-        int highSchoolAllowanceCount = 0;
-        int businessPay = 0;
-        int transportPay = 0;
-
-        // 指定単価からその日の給与合計を計算する
-        int total(
-            int oneOnTwoRate,
-            int oneOnOneRate,
-            int highSchoolAllowance) const
-        {
-            return oneOnTwoCount * oneOnTwoRate +
-                   oneOnOneCount * oneOnOneRate +
-                   highSchoolAllowanceCount * highSchoolAllowance +
-                   businessPay +
-                   transportPay;
-        }
-    };
-
     // 金額を日本語ロケールの桁区切り表記に変換する
     QString moneyText(int amount)
     {
@@ -413,10 +390,8 @@ void MainWindow::showTeacherDailyPrintPreview()
 
 }
 
-// 時間割と講師設定から対象月の日別給与データを作る
-QVector<TeacherDailyPayData> MainWindow::salaryDailyPayDefaults(
-    const QString &teacherName,
-    const QDate &month) const
+// マスター既定値を使い、登録済み講師の個別単価があれば優先する。
+SalaryCalculation::Rates MainWindow::salaryRatesFor(const QString &teacherName) const
 {
     TeacherData teacher;
     teacher.name = teacherName;
@@ -425,118 +400,45 @@ QVector<TeacherDailyPayData> MainWindow::salaryDailyPayDefaults(
     teacher.transportPay = defaultSalaryTransportPay;
     teacher.highSchoolAllowance = defaultSalaryHighSchoolAllowance;
     findTeacherData(teacherName, &teacher);
+    return {teacher.oneOnTwoRate, teacher.oneOnOneRate, teacher.highSchoolAllowance, teacher.transportPay};
+}
 
+// 表示中の週は編集中の内容を使い、他の週は既存ファイルを読み込む。
+std::optional<SalaryCalculation::Days> MainWindow::salaryDaySummaries(const QString &teacherName, const QDate &month) const
+{
     const QDate monthStart(month.year(), month.month(), 1);
     const QDate monthEnd(month.year(), month.month(), month.daysInMonth());
-    QMap<QDate, SalaryDaySummary> summaries;
+    if (!monthStart.isValid()) return std::nullopt;
 
-    for (QDate day = monthStart; day <= monthEnd; day = day.addDays(1))
+    QVector<QVector<LessonRecord>> weeks;
+    for (QDate week = mondayOf(monthStart); week <= monthEnd; week = week.addDays(7))
     {
-        summaries.insert(day, SalaryDaySummary());
-    }
-
-    QDate weekMonday = mondayOf(monthStart);
-
-    while (weekMonday <= monthEnd)
-    {
-        QVector<QVector<TeacherColumn>> loadedSchedule;
-        QDate loadedMonday;
-        QStringList loadedDays = days;
-        QStringList loadedPeriods = periods;
-
-        if (weekMonday == scheduleMonday)
+        if (week == scheduleMonday)
         {
-            loadedSchedule = schedule;
-            loadedMonday = scheduleMonday;
-        }
-        else if (!loadScheduleDataFromFile(
-                     weekMonday,
-                     &loadedMonday,
-                     &loadedSchedule,
-                     &loadedDays,
-                     &loadedPeriods))
-        {
-            if (QFile::exists(scheduleFilePath(weekMonday))) { return {}; }
-            weekMonday = weekMonday.addDays(7);
+            weeks.append(scheduleEntries());
             continue;
         }
 
-        QMap<QString, QVector<LessonRecord>> lessonSlots;
-
-        for (const LessonRecord &entry :
-             scheduleEntriesFor(loadedMonday, loadedSchedule, loadedDays, loadedPeriods))
+        QVector<QVector<TeacherColumn>> loadedSchedule;
+        QDate loadedMonday;
+        QStringList loadedDays;
+        QStringList loadedPeriods;
+        if (!loadScheduleDataFromFile(week, &loadedMonday, &loadedSchedule, &loadedDays, &loadedPeriods))
         {
-            if (entry.teacherName != teacherName ||
-                entry.date < monthStart ||
-                entry.date > monthEnd ||
-                lessonDataIsIncomplete(entry.studentName, entry.subject))
-            {
-                continue;
-            }
-
-            const QString key = QString("%1|%2|%3")
-                                    .arg(entry.date.toString("yyyyMMdd"))
-                                    .arg(entry.teacherIndex)
-                                    .arg(entry.periodIndex);
-            lessonSlots[key].append(entry);
+            if (QFile::exists(scheduleFilePath(week))) return std::nullopt;
+            continue;
         }
-
-        for (const QVector<LessonRecord> &slotEntries : lessonSlots)
-        {
-            if (slotEntries.isEmpty())
-            {
-                continue;
-            }
-
-            SalaryDaySummary &summary = summaries[slotEntries.first().date];
-
-            if (slotEntries.size() >= 2)
-            {
-                ++summary.oneOnTwoCount;
-            }
-            else
-            {
-                ++summary.oneOnOneCount;
-            }
-
-            for (const LessonRecord &entry : slotEntries)
-            {
-                if (entry.studentGrade.contains("高"))
-                {
-                    ++summary.highSchoolAllowanceCount;
-                }
-            }
-        }
-
-        weekMonday = weekMonday.addDays(7);
+        weeks.append(scheduleEntriesFor(loadedMonday, loadedSchedule, loadedDays, loadedPeriods));
     }
+    return SalaryCalculation::summarizeMonth(month, teacherName, weeks);
+}
 
-    QMap<QDate, TeacherDailyPayData> dailyPayByDate;
-
-    for (QMap<QDate, SalaryDaySummary>::const_iterator it = summaries.cbegin();
-         it != summaries.cend();
-         ++it)
-    {
-        TeacherDailyPayData dailyPay;
-        dailyPay.teacherName = teacherName;
-        dailyPay.date = it.key();
-        dailyPay.lessonCount = it.value().oneOnTwoCount + it.value().oneOnOneCount;
-        dailyPay.highSchoolStudentCount = it.value().highSchoolAllowanceCount;
-        dailyPay.businessPay = 0;
-        dailyPay.transportPay = dailyPay.lessonCount > 0 ? teacher.transportPay : 0;
-        dailyPayByDate.insert(dailyPay.date, dailyPay);
-    }
-
-    QVector<TeacherDailyPayData> result;
-
-    for (QMap<QDate, TeacherDailyPayData>::const_iterator it = dailyPayByDate.cbegin();
-         it != dailyPayByDate.cend();
-         ++it)
-    {
-        result.append(it.value());
-    }
-
-    return result;
+// 日別支給設定は、帳票に使う集計と同じコマ数から初期値を作る。
+QVector<TeacherDailyPayData> MainWindow::salaryDailyPayDefaults(const QString &teacherName, const QDate &month) const
+{
+    const auto rates = salaryRatesFor(teacherName);
+    const auto days = salaryDaySummaries(teacherName, month);
+    return days ? SalaryCalculation::dailyDefaults(*days, teacherName, rates.transport) : QVector<TeacherDailyPayData>{};
 }
 
 // 対象月の高校生人数・業務給・交通費を日別に編集する
@@ -2836,144 +2738,12 @@ void MainWindow::renderSalaryStatementForPrint(
         45 * scale,
         -50 * scale,
         -45 * scale);
-    TeacherData teacher;
-    teacher.name = teacherName;
-    teacher.oneOnTwoRate = defaultSalaryOneOnTwoRate;
-    teacher.oneOnOneRate = defaultSalaryOneOnOneRate;
-    teacher.transportPay = defaultSalaryTransportPay;
-    teacher.highSchoolAllowance = defaultSalaryHighSchoolAllowance;
-    findTeacherData(teacherName, &teacher);
-    const int oneOnTwoRate = teacher.oneOnTwoRate;
-    const int oneOnOneRate = teacher.oneOnOneRate;
-    const int transportPay = teacher.transportPay;
-    const int highSchoolAllowance = teacher.highSchoolAllowance;
+    const auto rates = salaryRatesFor(teacherName);
+    const auto days = salaryDaySummaries(teacherName, month);
+    if (!days) { printer->abort(); return; }
+    const auto statement = SalaryCalculation::makeStatement(*days, rates, teacherName, dailyPays, deductions);
     const QDate monthStart(month.year(), month.month(), 1);
     const QDate monthEnd(month.year(), month.month(), month.daysInMonth());
-
-    QMap<QDate, SalaryDaySummary> summaries;
-    QDate day = monthStart;
-
-    while (day <= monthEnd)
-    {
-        summaries.insert(day, SalaryDaySummary());
-        day = day.addDays(1);
-    }
-
-    QDate weekMonday = mondayOf(monthStart);
-
-    while (weekMonday <= monthEnd)
-    {
-        QVector<QVector<TeacherColumn>> loadedSchedule;
-        QDate loadedMonday;
-        QStringList loadedDays = days;
-        QStringList loadedPeriods = periods;
-
-        if (weekMonday == scheduleMonday)
-        {
-            loadedSchedule = schedule;
-            loadedMonday = scheduleMonday;
-        }
-        else if (!loadScheduleDataFromFile(
-                     weekMonday,
-                     &loadedMonday,
-                     &loadedSchedule,
-                     &loadedDays,
-                     &loadedPeriods))
-        {
-            if (QFile::exists(scheduleFilePath(weekMonday))) { printer->abort(); return; }
-            weekMonday = weekMonday.addDays(7);
-            continue;
-        }
-
-        QMap<QString, QVector<LessonRecord>> lessonSlots;
-
-        for (const LessonRecord &entry :
-             scheduleEntriesFor(loadedMonday, loadedSchedule, loadedDays, loadedPeriods))
-        {
-            if (entry.teacherName != teacherName ||
-                entry.date < monthStart ||
-                entry.date > monthEnd ||
-                lessonDataIsIncomplete(entry.studentName, entry.subject))
-            {
-                continue;
-            }
-
-            const QString key = QString("%1|%2|%3")
-                                    .arg(entry.date.toString("yyyyMMdd"))
-                                    .arg(entry.teacherIndex)
-                                    .arg(entry.periodIndex);
-            lessonSlots[key].append(entry);
-        }
-
-        for (const QVector<LessonRecord> &slotEntries : lessonSlots)
-        {
-            if (slotEntries.isEmpty())
-            {
-                continue;
-            }
-
-            SalaryDaySummary &summary = summaries[slotEntries.first().date];
-
-            if (slotEntries.size() >= 2)
-            {
-                ++summary.oneOnTwoCount;
-            }
-            else
-            {
-                ++summary.oneOnOneCount;
-            }
-
-            for (const LessonRecord &entry : slotEntries)
-            {
-                if (entry.studentGrade.contains("高"))
-                {
-                    ++summary.highSchoolAllowanceCount;
-                }
-            }
-        }
-
-        weekMonday = weekMonday.addDays(7);
-    }
-
-    int grandTotal = 0;
-    QMap<QDate, TeacherDailyPayData> dailyPayByDate;
-
-    for (const TeacherDailyPayData &dailyPay : dailyPays)
-    {
-        if (dailyPay.teacherName.trimmed() == teacherName.trimmed() &&
-            dailyPay.date >= monthStart &&
-            dailyPay.date <= monthEnd)
-        {
-            dailyPayByDate.insert(dailyPay.date, dailyPay);
-        }
-    }
-
-    for (QMap<QDate, SalaryDaySummary>::iterator it = summaries.begin();
-         it != summaries.end();
-         ++it)
-    {
-        SalaryDaySummary &summary = it.value();
-
-        if (dailyPayByDate.contains(it.key()))
-        {
-            const TeacherDailyPayData dailyPay = dailyPayByDate.value(it.key());
-            summary.highSchoolAllowanceCount = dailyPay.highSchoolStudentCount;
-            summary.businessPay = dailyPay.businessPay;
-            summary.transportPay = dailyPay.transportPay;
-        }
-        else if (summary.oneOnTwoCount > 0 ||
-                 summary.oneOnOneCount > 0 ||
-                 summary.highSchoolAllowanceCount > 0)
-        {
-            summary.businessPay = 0;
-            summary.transportPay = transportPay;
-        }
-
-        grandTotal += summary.total(
-            oneOnTwoRate,
-            oneOnOneRate,
-            highSchoolAllowance);
-    }
 
     auto drawBoxText = [&painter, this](
                            const QRectF &rect,
@@ -3062,19 +2832,16 @@ void MainWindow::renderSalaryStatementForPrint(
     for (int dayIndex = 1; dayIndex <= month.daysInMonth(); ++dayIndex)
     {
         const QDate currentDay(month.year(), month.month(), dayIndex);
-        const SalaryDaySummary summary = summaries.value(currentDay);
-        const int subtotal = summary.total(
-            oneOnTwoRate,
-            oneOnOneRate,
-            highSchoolAllowance);
+        const auto summary = statement.days.value(currentDay);
+        const int subtotal = summary.total(rates);
         QStringList row = {
             currentDay.toString("M月d日"),
             summary.oneOnTwoCount > 0 ? QString::number(summary.oneOnTwoCount) : QString(),
-            summary.oneOnTwoCount > 0 ? QString::number(oneOnTwoRate) : QString(),
+            summary.oneOnTwoCount > 0 ? QString::number(rates.oneOnTwo) : QString(),
             summary.oneOnOneCount > 0 ? QString::number(summary.oneOnOneCount) : QString(),
-            summary.oneOnOneCount > 0 ? QString::number(oneOnOneRate) : QString(),
+            summary.oneOnOneCount > 0 ? QString::number(rates.oneOnOne) : QString(),
             summary.highSchoolAllowanceCount > 0
-                ? QString::number(summary.highSchoolAllowanceCount * highSchoolAllowance)
+                ? QString::number(summary.highSchoolAllowanceCount * rates.highSchool)
                 : QString(),
             summary.businessPay > 0 ? QString::number(summary.businessPay) : QString(),
             summary.transportPay > 0 ? QString::number(summary.transportPay) : QString(),
@@ -3103,7 +2870,7 @@ void MainWindow::renderSalaryStatementForPrint(
         Qt::AlignRight | Qt::AlignVCenter);
     drawBoxText(
         totalBox,
-        QString("￥ %1").arg(moneyText(grandTotal)),
+        QString("￥ %1").arg(moneyText(statement.grossPay)),
         Qt::AlignRight | Qt::AlignVCenter,
         true);
 
@@ -3117,13 +2884,10 @@ void MainWindow::renderSalaryStatementForPrint(
     QStringList deductionHeaders = {
         "住民税", "所得税", "厚生年金", "健康保険", "雇用保険"};
     x = area.left();
-    int deductionTotal = 0;
 
     for (int i = 0; i < deductionHeaders.size(); ++i)
     {
-        const int deduction =
-            i < deductions.size() ? qMax(0, deductions[i]) : 0;
-        deductionTotal += deduction;
+        const int deduction = statement.deductions[i];
 
         drawBoxText(QRectF(x, y + 26 * scale, 96 * scale, rowHeight), deductionHeaders[i], Qt::AlignCenter);
         drawBoxText(QRectF(x, y + 26 * scale + rowHeight, 96 * scale, rowHeight), moneyText(deduction), Qt::AlignCenter);
@@ -3139,8 +2903,8 @@ void MainWindow::renderSalaryStatementForPrint(
         Qt::AlignRight | Qt::AlignVCenter);
     drawBoxText(
         deductionTotalBox,
-        deductionTotal > 0
-            ? QString("￥ %1").arg(moneyText(deductionTotal))
+        statement.deductionTotal > 0
+            ? QString("￥ %1").arg(moneyText(statement.deductionTotal))
             : QString("￥ -"),
         Qt::AlignRight | Qt::AlignVCenter,
         true);
@@ -3154,7 +2918,7 @@ void MainWindow::renderSalaryStatementForPrint(
         Qt::AlignRight | Qt::AlignVCenter);
     drawBoxText(
         payBox,
-        QString("￥ %1").arg(moneyText(grandTotal - deductionTotal)),
+        QString("￥ %1").arg(moneyText(statement.netPay())),
         Qt::AlignRight | Qt::AlignVCenter,
         true);
 }

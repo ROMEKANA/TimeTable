@@ -53,4 +53,11 @@ inline QString scheduleDayNameText(const QString &day)
     return trimmed + "曜日";
 }
 
+// 授業に必要な生徒名または教科が空か確認する
+inline bool lessonDataIsIncomplete(const QString &studentName, const QString &subject)
+{
+    return studentName.trimmed().isEmpty() ||
+           subject.trimmed().isEmpty();
+}
+
 #endif

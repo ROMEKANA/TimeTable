@@ -6,6 +6,7 @@
 #include "localdata.h"
 #include "studentSchedule.h"
 #include "studentListPrint.h"
+#include "salaryCalculation.h"
 #include <QCoreApplication>
 
 #include <QDate>
@@ -92,16 +93,6 @@ struct TeacherData
     int highSchoolAllowance = 0;
 };
 
-struct TeacherDailyPayData
-{
-    QString teacherName;
-    QDate date;
-    int lessonCount = 0;
-    int highSchoolStudentCount = 0;
-    int businessPay = 0;
-    int transportPay = 0;
-};
-
 struct GuidanceReportPdfEntry
 {
     QString studentName;
@@ -134,6 +125,7 @@ signals:
 
 private:
     friend struct EditModeTest;
+    friend struct ReportOutputTest;
 
     enum class EditorSaveResult { Unchanged, Saved, InvalidInput, Error };
 
@@ -426,7 +418,6 @@ private:
 
     QString cellTextFromData(const LessonData &lesson) const; // 授業データからセル表示用テキストを作る
     bool lessonDataIsEmpty(const LessonData &lesson) const; // 授業データが空かどうかを判定する
-    bool lessonDataIsIncomplete(const QString &studentName, const QString &subject) const; // 授業に必要な生徒名または教科が空かどうかを判定する
     QVector<LessonRecord> scheduleEntries() const; // 現在の時間割から空でない授業一覧を作る
     QVector<LessonRecord> scheduleEntriesFor(const QDate &monday, const QVector<QVector<TeacherColumn>> &scheduleData) const; // 指定週データから授業一覧を作る
     QVector<LessonRecord> scheduleEntriesFor(const QDate &monday, const QVector<QVector<TeacherColumn>> &scheduleData, const QStringList &scheduleDays, const QStringList &schedulePeriods) const; // 指定週データと見出しから授業一覧を作る
@@ -575,6 +566,8 @@ private:
     void showGuidanceReportPrintPreview(); // 指導報告書の印刷プレビューを表示する
     void showSelectedCellGuidanceReportPrintPreview(); // 選択セルの内容で指導報告書を表示する
     void printSelectedCellGuidanceReport(); // 選択セルの指導報告書を印刷ダイアログから印刷する
+    SalaryCalculation::Rates salaryRatesFor(const QString &teacherName) const;
+    std::optional<SalaryCalculation::Days> salaryDaySummaries(const QString &teacherName, const QDate &month) const;
     QVector<TeacherDailyPayData> salaryDailyPayDefaults(const QString &teacherName, const QDate &month) const; // 給与明細用の日別支給初期値を作る
     bool editSalaryDailyPays(const QString &teacherName, const QDate &month, QVector<TeacherDailyPayData> *dailyPays); // 日別の業務給や交通費を編集する
     bool selectSalaryStatementData(QString *teacherName, QDate *month, QVector<int> *deductions, QVector<TeacherDailyPayData> *dailyPays); // 給与明細の講師・対象月・控除・日別支給額を入力する
