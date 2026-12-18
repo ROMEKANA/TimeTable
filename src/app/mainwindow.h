@@ -584,7 +584,17 @@ private:
     bool selectTeacherScheduleOptions(QString *teacherName, QDate *date, const QString &title, const QString &defaultTeacherName = QString()); // 講師向け出力の講師と日付を選択する
     QString teacherScheduleText(const QString &teacherName, const QDate &date) const; // 講師予定表のコピー用テキストを作る
     QVector<TeacherScheduleBlock> teacherScheduleBlocks(const QString &teacherName, const QDate &date, bool includeEmptySlots) const; // 講師向け授業一覧の時限ブロックを作る
-    bool selectStudentSubject(QString *grade, QString *studentName, QString *subjectName, QStringList *materialNames, const QString &title, bool requireSubject, bool includeMaterial, bool allowBlankSelection = false, QDate *startDate = nullptr, QDate *endDate = nullptr); // 生徒と教科と教材、必要に応じて期間を選択する
+    enum class StudentSelectionPurpose { Schedule, DateRange, GuidanceReport };
+    struct StudentSubjectSelection
+    {
+        QString grade;
+        QString studentName;
+        QString subjectName;
+        QStringList materialNames;
+        QDate startDate;
+        QDate endDate;
+    };
+    std::optional<StudentSubjectSelection> selectStudentSubject(StudentSelectionPurpose purpose);
     bool findNextLessonForStudent(const LessonRecord &baseLesson, LessonRecord *nextLesson) const; // 指定授業の次にある同じ生徒の授業を探す
     QVector<LessonRecord> nextLessonsForStudentOnNextDate(const LessonRecord &baseLesson) const; // 同じ生徒の最初の次回日にある授業をすべて返す
     bool findNextLessonForStudentSubject(const LessonRecord &baseLesson, LessonRecord *nextLesson) const; // 同じ生徒・教科の次の授業を探す

@@ -90,6 +90,22 @@ struct ReportOutputTest
             return true;
         });
     }
+
+    static void renderReports(MainWindow &window, const QString &base)
+    {
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        printer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), QPageLayout::Portrait, QMarginsF(8, 8, 8, 8)));
+        printer.setOutputFileName(base + "/daily.pdf");
+        window.renderTeacherDailyReportForPrint(&printer, "T1", QDate(2026, 9, 7));
+        printer.setOutputFileName(base + "/daily-empty.pdf");
+        window.renderTeacherDailyReportForPrint(&printer, "未登録講師", QDate(2026, 9, 7));
+        printer.setOutputFileName(base + "/guidance.pdf");
+        window.renderGuidanceReportFormatForPrint(&printer, "中1", "A", "国語",
+            {"教材 確認欄", QString(48, QChar(u'長'))});
+        printer.setOutputFileName(base + "/guidance-empty.pdf");
+        window.renderGuidanceReportFormatForPrint(&printer, {}, {}, {}, {});
+    }
 };
 
 namespace
@@ -660,6 +676,53 @@ void exerciseSalary(const QString &base, const QString &weekPath)
     check(!ReportOutputTest::salaryPdf(window, month, daily, path), "corrupt week blocks rendering");
     check(warnings > 0 && read(path) == savedPdf && read(priorWeek) == "broken JSON",
           "report failure preserves the existing PDF and corrupt source");
+}
+
+// 既存の帳票について改ページ・空の様式・保存形式を固定し、選択キャンセルを確認する。
+void exerciseReportOutput(const QString &base, const QString &weekPath)
+{
+    put(base + "/data/master.json", R"({"teacherScheduleBlocksPerPage":1,"teacherScheduleIncludeEmptySlots":0})");
+    QByteArray week = oldSchedule("2026-09-07");
+    week.replace("\"T2\"", "\"T1\"");
+    put(weekPath, week);
+    MainWindow window(weekPath, nullptr, base + "/local");
+    ReportOutputTest::renderReports(window, base);
+    QPdfDocument pdf;
+    const auto load = [&](const char *file, int pages)
+    {
+        pdf.close();
+        check(pdf.load(base + "/" + file) == QPdfDocument::Error::None && pdf.pageCount() == pages &&
+              pdf.pagePointSize(0) == QPageSize(QPageSize::A4).sizePoints(), file);
+    };
+    load("daily.pdf", 3);
+    check(pdf.getAllText(0).text().contains("国語") && pdf.getAllText(0).text().contains("次回予定") &&
+          pdf.getAllText(1).text().contains("数学") && pdf.getAllText(2).text().contains("その他業務"),
+          "two blocks and the summary appear in order on separate pages");
+    load("daily-empty.pdf", 1);
+    check(pdf.getAllText(0).text().contains("見つかりませんでした"), "empty teacher daily report retains its message");
+    load("guidance.pdf", 1);
+    const auto populated = pdf.getAllText(0);
+    check(populated.text().contains("指導報告書") && populated.text().contains("国語") &&
+          populated.text().contains("教材 確認欄") && populated.boundingRectangle().height() > 300,
+          "populated guidance cover and two blocks occupy the page");
+    load("guidance-empty.pdf", 1);
+    check(pdf.getAllText(0).text().contains("指導報告書") &&
+          !pdf.getAllText(0).text().contains("教材 確認欄"), "blank report retains the form only");
+
+    QApplication::clipboard()->setText("キャンセル前");
+    for (const auto &[button, title] : QList<QPair<const char *, QString>>{
+             {"outputStudentSchedule", "生徒予定表"}, {"outputStudentScheduleForDateRange", "期間指定の生徒予定表"},
+             {"guidanceReportButton", "指導報告書"}})
+    {
+        QTimer::singleShot(0, [&]()
+        {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            check(dialog && dialog->windowTitle() == title, "the expected report selection dialog opens");
+            dialog->reject();
+        });
+        widget<QPushButton>(window, button).click();
+        check(QApplication::clipboard()->text() == "キャンセル前", "cancel leaves clipboard text unchanged");
+    }
 }
 
 // 実画面を開かず、タブのクリックとホイールをQtの通常の入力経路へ送る。
@@ -1708,6 +1771,11 @@ int runIsolated(const QStringList &arguments)
     if (arguments.contains("--salary"))
     {
         exerciseSalary(base, weekPath);
+        return 0;
+    }
+    if (arguments.contains("--report-output"))
+    {
+        exerciseReportOutput(base, weekPath);
         return 0;
     }
     if (arguments.contains("--student-list-print"))

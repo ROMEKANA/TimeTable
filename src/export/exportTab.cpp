@@ -1,5 +1,8 @@
 #include "mainwindow.h"
 #include "pdfoutputsettings.h"
+#include "guidanceReportPrint.h"
+#include "printText.h"
+#include "teacherDailyReportPrint.h"
 #include "ui_mainwindow.h"
 #include <QTimer>
 
@@ -52,42 +55,9 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
-#include <numeric>
 
 namespace
 {
-    // 金額を日本語ロケールの桁区切り表記に変換する
-    QString moneyText(int amount)
-    {
-        return QLocale(QLocale::Japanese, QLocale::Japan).toString(amount);
-    }
-
-    // ファイル名に使用できない文字を置換し、空なら既定名を返す
-    QString fileNameComponent(QString text)
-    {
-        for (const QChar character : QStringLiteral("\\/:*?\"<>|"))
-        {
-            text.replace(character, '_');
-        }
-
-        text = text.trimmed();
-        return text.isEmpty() ? QStringLiteral("講師") : text;
-    }
-
-    // 指定数の全角空白を返す
-    QString reportBlankText(int count)
-    {
-        return QString(count, QChar(0x3000));
-    }
-
-    // 入力が空なら指定数の全角空白に置き換える
-    QString reportFieldText(const QString &text, int blankCount)
-    {
-        return text.trimmed().isEmpty()
-                   ? reportBlankText(blankCount)
-                   : text;
-    }
-
     // 授業記録を日付・時限・講師・生徒の順で比較する
     bool lessonRecordLess(const LessonRecord &a, const LessonRecord &b)
     {
@@ -390,460 +360,11 @@ void MainWindow::showTeacherDailyPrintPreview()
 
 }
 
-// マスター既定値を使い、登録済み講師の個別単価があれば優先する。
-SalaryCalculation::Rates MainWindow::salaryRatesFor(const QString &teacherName) const
-{
-    TeacherData teacher;
-    teacher.name = teacherName;
-    teacher.oneOnTwoRate = defaultSalaryOneOnTwoRate;
-    teacher.oneOnOneRate = defaultSalaryOneOnOneRate;
-    teacher.transportPay = defaultSalaryTransportPay;
-    teacher.highSchoolAllowance = defaultSalaryHighSchoolAllowance;
-    findTeacherData(teacherName, &teacher);
-    return {teacher.oneOnTwoRate, teacher.oneOnOneRate, teacher.highSchoolAllowance, teacher.transportPay};
-}
-
-// 表示中の週は編集中の内容を使い、他の週は既存ファイルを読み込む。
-std::optional<SalaryCalculation::Days> MainWindow::salaryDaySummaries(const QString &teacherName, const QDate &month) const
-{
-    const QDate monthStart(month.year(), month.month(), 1);
-    const QDate monthEnd(month.year(), month.month(), month.daysInMonth());
-    if (!monthStart.isValid()) return std::nullopt;
-
-    QVector<QVector<LessonRecord>> weeks;
-    for (QDate week = mondayOf(monthStart); week <= monthEnd; week = week.addDays(7))
-    {
-        if (week == scheduleMonday)
-        {
-            weeks.append(scheduleEntries());
-            continue;
-        }
-
-        QVector<QVector<TeacherColumn>> loadedSchedule;
-        QDate loadedMonday;
-        QStringList loadedDays;
-        QStringList loadedPeriods;
-        if (!loadScheduleDataFromFile(week, &loadedMonday, &loadedSchedule, &loadedDays, &loadedPeriods))
-        {
-            if (QFile::exists(scheduleFilePath(week))) return std::nullopt;
-            continue;
-        }
-        weeks.append(scheduleEntriesFor(loadedMonday, loadedSchedule, loadedDays, loadedPeriods));
-    }
-    return SalaryCalculation::summarizeMonth(month, teacherName, weeks);
-}
-
-// 日別支給設定は、帳票に使う集計と同じコマ数から初期値を作る。
-QVector<TeacherDailyPayData> MainWindow::salaryDailyPayDefaults(const QString &teacherName, const QDate &month) const
-{
-    const auto rates = salaryRatesFor(teacherName);
-    const auto days = salaryDaySummaries(teacherName, month);
-    return days ? SalaryCalculation::dailyDefaults(*days, teacherName, rates.transport) : QVector<TeacherDailyPayData>{};
-}
-
-// 対象月の高校生人数・業務給・交通費を日別に編集する
-bool MainWindow::editSalaryDailyPays(
-    const QString &teacherName,
-    const QDate &month,
-    QVector<TeacherDailyPayData> *dailyPays)
-{
-    if (dailyPays == nullptr)
-    {
-        return false;
-    }
-
-    if (!validateSalarySources(teacherName, month)) return false;
-    QVector<TeacherDailyPayData> editedPays = salaryDailyPayDefaults(teacherName, month);
-    if (editedPays.isEmpty()) return false;
-
-    QDialog dialog(this);
-    dialog.setWindowTitle("日別の業務給・交通費");
-    dialog.resize(720, 640);
-
-    QVBoxLayout dialogLayout(&dialog);
-    QLabel description(
-        QString("%1 / %2年%3月").arg(teacherName).arg(month.year()).arg(month.month()),
-        &dialog);
-    dialogLayout.addWidget(&description);
-
-    QTableWidget table(editedPays.size(), 5, &dialog);
-    table.setHorizontalHeaderLabels({"日付", "授業数", "高校生人数", "業務給", "交通費"});
-    table.verticalHeader()->setVisible(false);
-    table.setAlternatingRowColors(true);
-    table.horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    table.horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    table.horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    table.horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    table.horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-
-    const QLocale japanese(QLocale::Japanese, QLocale::Japan);
-
-    for (int row = 0; row < editedPays.size(); ++row)
-    {
-        const TeacherDailyPayData &dailyPay = editedPays[row];
-        auto *dateItem = new QTableWidgetItem(
-            japanese.toString(dailyPay.date, "M/d (ddd)"));
-        auto *lessonCountItem =
-            new QTableWidgetItem(QString::number(dailyPay.lessonCount));
-        dateItem->setFlags(dateItem->flags() & ~Qt::ItemIsEditable);
-        lessonCountItem->setFlags(lessonCountItem->flags() & ~Qt::ItemIsEditable);
-        table.setItem(row, 0, dateItem);
-        table.setItem(row, 1, lessonCountItem);
-
-        auto *highSchoolInput = new QSpinBox(&table);
-        highSchoolInput->setRange(0, 99);
-        highSchoolInput->setValue(dailyPay.highSchoolStudentCount);
-        table.setCellWidget(row, 2, highSchoolInput);
-
-        auto *businessPayInput = new QSpinBox(&table);
-        businessPayInput->setRange(0, 999999);
-        businessPayInput->setSuffix(" 円");
-        businessPayInput->setValue(dailyPay.businessPay);
-        table.setCellWidget(row, 3, businessPayInput);
-
-        auto *transportPayInput = new QSpinBox(&table);
-        transportPayInput->setRange(0, 999999);
-        transportPayInput->setSuffix(" 円");
-        transportPayInput->setValue(dailyPay.transportPay);
-        table.setCellWidget(row, 4, transportPayInput);
-    }
-
-    dialogLayout.addWidget(&table);
-
-    QDialogButtonBox buttonBox(
-        QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
-        &dialog);
-    dialogLayout.addWidget(&buttonBox);
-
-    connect(
-        &buttonBox,
-        &QDialogButtonBox::accepted,
-        &dialog,
-        &QDialog::accept);
-    connect(
-        &buttonBox,
-        &QDialogButtonBox::rejected,
-        &dialog,
-        &QDialog::reject);
-
-    if (dialog.exec() != QDialog::Accepted)
-    {
-        return false;
-    }
-
-    for (int row = 0; row < editedPays.size(); ++row)
-    {
-        auto *highSchoolInput =
-            qobject_cast<QSpinBox *>(table.cellWidget(row, 2));
-        auto *businessPayInput =
-            qobject_cast<QSpinBox *>(table.cellWidget(row, 3));
-        auto *transportPayInput =
-            qobject_cast<QSpinBox *>(table.cellWidget(row, 4));
-
-        if (highSchoolInput != nullptr)
-        {
-            editedPays[row].highSchoolStudentCount = highSchoolInput->value();
-        }
-
-        if (businessPayInput != nullptr)
-        {
-            editedPays[row].businessPay = businessPayInput->value();
-        }
-
-        if (transportPayInput != nullptr)
-        {
-            editedPays[row].transportPay = transportPayInput->value();
-        }
-    }
-
-    *dailyPays = editedPays;
-    return true;
-}
-
-
-// 給与明細の講師・対象月・日別調整額を選択する
-bool MainWindow::selectSalaryStatementData(
-    QString *teacherName,
-    QDate *month,
-    QVector<int> *deductions,
-    QVector<TeacherDailyPayData> *dailyPays)
-{
-    if (teacherName == nullptr || month == nullptr ||
-        deductions == nullptr || dailyPays == nullptr)
-    {
-        return false;
-    }
-
-    if (!updateCell()) return false;
-
-    QStringList teacherNames;
-
-    for (const TeacherData &teacher : teachers)
-    {
-        const QString name = teacher.name.trimmed();
-
-        if (!name.isEmpty() && !teacherNames.contains(name))
-        {
-            teacherNames.append(name);
-        }
-    }
-
-    if (teacherNames.isEmpty())
-    {
-        QMessageBox::information(this, "給与明細書", "講師が登録されていません。");
-        return false;
-    }
-
-    QDialog optionDialog(this);
-    optionDialog.setWindowTitle("給与明細書");
-    QFormLayout formLayout(&optionDialog);
-
-    QComboBox teacherComboBox(&optionDialog);
-    teacherComboBox.addItems(teacherNames);
-
-    const QString currentTeacher = ui->teacherComboBox->currentText().trimmed();
-    const int currentIndex = teacherComboBox.findText(currentTeacher);
-
-    if (currentIndex >= 0)
-    {
-        teacherComboBox.setCurrentIndex(currentIndex);
-    }
-
-    const QDate defaultMonth = QDate::currentDate().addMonths(-1);
-    QComboBox yearComboBox(&optionDialog);
-    QComboBox monthComboBox(&optionDialog);
-
-    for (int year = defaultMonth.year() - 1; year <= defaultMonth.year() + 1; ++year)
-    {
-        yearComboBox.addItem(QString::number(year), year);
-    }
-
-    for (int monthNumber = 1; monthNumber <= 12; ++monthNumber)
-    {
-        monthComboBox.addItem(QString("%1月").arg(monthNumber), monthNumber);
-    }
-
-    yearComboBox.setCurrentIndex(yearComboBox.findData(defaultMonth.year()));
-    monthComboBox.setCurrentIndex(monthComboBox.findData(defaultMonth.month()));
-
-    const QStringList deductionHeaders = {
-        "住民税", "所得税", "厚生年金", "健康保険", "雇用保険"};
-    QVector<QSpinBox *> deductionInputs;
-
-    formLayout.addRow("講師", &teacherComboBox);
-    formLayout.addRow("対象年", &yearComboBox);
-    formLayout.addRow("対象月", &monthComboBox);
-
-    for (const QString &header : deductionHeaders)
-    {
-        auto *spinBox = new QSpinBox(&optionDialog);
-        spinBox->setRange(0, 999999);
-        spinBox->setSuffix(" 円");
-        deductionInputs.append(spinBox);
-        formLayout.addRow(header, spinBox);
-    }
-
-    QDialogButtonBox buttonBox(
-        QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
-        &optionDialog);
-    formLayout.addRow(&buttonBox);
-
-    connect(
-        &buttonBox,
-        &QDialogButtonBox::accepted,
-        &optionDialog,
-        &QDialog::accept);
-    connect(
-        &buttonBox,
-        &QDialogButtonBox::rejected,
-        &optionDialog,
-        &QDialog::reject);
-
-    if (optionDialog.exec() != QDialog::Accepted)
-    {
-        return false;
-    }
-
-    const QString selectedTeacherName = teacherComboBox.currentText().trimmed();
-
-    if (selectedTeacherName.isEmpty())
-    {
-        return false;
-    }
-
-    const QDate selectedMonth(
-        yearComboBox.currentData().toInt(),
-        monthComboBox.currentData().toInt(),
-        1);
-
-    if (!selectedMonth.isValid())
-    {
-        QMessageBox::warning(this, "給与明細書", "対象月の形式が正しくありません。");
-        return false;
-    }
-
-    QVector<int> selectedDeductions;
-
-    for (const QSpinBox *spinBox : deductionInputs)
-    {
-        selectedDeductions.append(spinBox->value());
-    }
-
-    QVector<TeacherDailyPayData> selectedDailyPays;
-
-    if (!editSalaryDailyPays(
-            selectedTeacherName,
-            selectedMonth,
-            &selectedDailyPays))
-    {
-        return false;
-    }
-
-    *teacherName = selectedTeacherName;
-    *month = selectedMonth;
-    *deductions = selectedDeductions;
-    *dailyPays = selectedDailyPays;
-    return true;
-}
-
-// 選択した講師と月の給与明細プレビューを表示する
-void MainWindow::showSalaryStatementPrintPreview()
-{
-    if (!ensureEditMode("給与明細の出力"))
-        return;
-
-    QString teacherName;
-    QDate month;
-    QVector<int> deductions;
-    QVector<TeacherDailyPayData> dailyPays;
-
-    if (!selectSalaryStatementData(
-            &teacherName,
-            &month,
-            &deductions,
-            &dailyPays))
-    {
-        return;
-    }
-
-    QPrinter printer(QPrinter::HighResolution);
-    printer.setPageLayout(
-        QPageLayout(
-            QPageSize(QPageSize::A4),
-            QPageLayout::Portrait,
-            QMarginsF(8, 8, 8, 8)));
-    printer.setDocName("給与支払明細書");
-
-    QPrintPreviewDialog preview(&printer, this);
-    preview.setWindowTitle("給与支払明細書 - 印刷プレビュー");
-
-    execPrintPreview(preview,
-        [this, teacherName, month, deductions, dailyPays](QPrinter *previewPrinter)
-        {
-            renderSalaryStatementForPrint(
-                previewPrinter,
-                teacherName,
-                month,
-                deductions,
-                dailyPays);
-        });
-
-}
-
-// 選択した講師と月の給与明細をPDFへ出力する
-void MainWindow::exportSalaryStatementPdf()
-{
-    if (!ensureEditMode("給与明細の出力"))
-        return;
-
-    QString teacherName;
-    QDate month;
-    QVector<int> deductions;
-    QVector<TeacherDailyPayData> dailyPays;
-
-    if (!selectSalaryStatementData(
-            &teacherName,
-            &month,
-            &deductions,
-            &dailyPays))
-    {
-        return;
-    }
-
-    QDir outputDir(lastDialogDirectory("lastSchedulePdfDirectory", resolvedPdfDirectory(schedulePdfOutputDir)));
-
-    if (!outputDir.exists() && !outputDir.mkpath("."))
-    {
-        QMessageBox::warning(
-            this,
-            "PDF出力エラー",
-            "PDFの保存先フォルダを作成できませんでした。");
-        return;
-    }
-
-    const QString suggestedFileName =
-        QString("%1-%2_%3_給与明細書.pdf")
-            .arg(month.year())
-            .arg(month.month(), 2, 10, QChar('0'))
-            .arg(fileNameComponent(teacherName));
-    QString filePath = QFileDialog::getSaveFileName(
-        this,
-        "給与明細書PDFを保存",
-        outputDir.filePath(suggestedFileName),
-        "PDF files (*.pdf)");
-
-    if (filePath.trimmed().isEmpty())
-    {
-        return;
-    }
-
-    rememberDialogDirectory("lastSchedulePdfDirectory", filePath);
-    if (!filePath.endsWith(".pdf", Qt::CaseInsensitive))
-    {
-        filePath += ".pdf";
-    }
-
-    QPrinter printer(QPrinter::HighResolution);
-    printer.setOutputFormat(QPrinter::PdfFormat);
-    printer.setPageLayout(
-        QPageLayout(
-            QPageSize(QPageSize::A4),
-            QPageLayout::Portrait,
-            QMarginsF(8, 8, 8, 8)));
-    printer.setDocName("給与支払明細書");
-
-    if (!renderPdfToFile(&printer, filePath, [&](QPrinter *target)
-    {
-        renderSalaryStatementForPrint(target, teacherName, month, deductions, dailyPays);
-        return true;
-    }))
-        return;
-
-    const QString message = "給与明細書PDFを保存しました";
-    if (!showPdfOutputLocation({filePath}, message, PdfOutputSettings::OpenAfterExport))
-        statusBar()->showMessage(message, 2000);
-}
-
 // 生徒と授業を選び、指導報告書の印刷プレビューを表示する
 void MainWindow::showGuidanceReportPrintPreview()
 {
-    QString grade;
-    QString studentName;
-    QString subjectName;
-    QStringList materialNames;
-
-    if (!selectStudentSubject(
-            &grade,
-            &studentName,
-            &subjectName,
-            &materialNames,
-            "指導報告書",
-            true,
-            true,
-            true))
-    {
-        return;
-    }
+    const auto selection = selectStudentSubject(StudentSelectionPurpose::GuidanceReport);
+    if (!selection) return;
 
     QPrinter printer(QPrinter::HighResolution);
     printer.setPageLayout(
@@ -857,14 +378,14 @@ void MainWindow::showGuidanceReportPrintPreview()
     preview.setWindowTitle("指導報告書 - 印刷プレビュー");
 
     execPrintPreview(preview,
-        [this, grade, studentName, subjectName, materialNames](QPrinter *previewPrinter)
+        [this, selection = *selection](QPrinter *previewPrinter)
         {
             renderGuidanceReportFormatForPrint(
                 previewPrinter,
-                grade,
-                studentName,
-                subjectName,
-                materialNames);
+                selection.grade,
+                selection.studentName,
+                selection.subjectName,
+                selection.materialNames);
         });
 
 }
@@ -1003,25 +524,10 @@ void MainWindow::copyStudentScheduleToClipboard()
 {
     if (!updateCell()) return;
 
-    QString grade;
-    QString studentName;
-    QString subjectName;
+    const auto selection = selectStudentSubject(StudentSelectionPurpose::Schedule);
+    if (!selection) return;
 
-    if (!selectStudentSubject(
-            &grade,
-            &studentName,
-            &subjectName,
-            nullptr,
-            "生徒予定表",
-            false,
-            false,
-            false))
-    {
-        return;
-    }
-
-    const QString text =
-        studentScheduleText(grade, studentName, subjectName);
+    const QString text = studentScheduleText(selection->grade, selection->studentName, selection->subjectName);
 
     if (text.isEmpty())
     {
@@ -1038,41 +544,14 @@ void MainWindow::copyStudentScheduleForDateRangeToClipboard()
 {
     if (!updateCell()) return;
 
-    QString grade;
-    QString studentName;
-    QString subjectName;
-    QDate startDate = studentScheduleRangeStartDate.isValid()
-                          ? studentScheduleRangeStartDate
-                          : (scheduleMonday.isValid() ? scheduleMonday : mondayOf(QDate::currentDate()));
-    QDate endDate = studentScheduleRangeEndDate.isValid()
-                        ? studentScheduleRangeEndDate
-                        : startDate.addDays(6);
+    const auto selection = selectStudentSubject(StudentSelectionPurpose::DateRange);
+    if (!selection) return;
 
-    if (!selectStudentSubject(
-            &grade,
-            &studentName,
-            &subjectName,
-            nullptr,
-            "期間指定の生徒予定表",
-            false,
-            false,
-            false,
-            &startDate,
-            &endDate))
-    {
-        return;
-    }
+    studentScheduleRangeStartDate = selection->startDate;
+    studentScheduleRangeEndDate = selection->endDate;
 
-    studentScheduleRangeStartDate = startDate;
-    studentScheduleRangeEndDate = endDate;
-
-    const QString text =
-        studentScheduleText(
-            grade,
-            studentName,
-            subjectName,
-            startDate,
-            endDate);
+    const QString text = studentScheduleText(selection->grade, selection->studentName, selection->subjectName,
+                                             selection->startDate, selection->endDate);
 
     if (text.isEmpty())
     {
@@ -1430,18 +909,14 @@ bool MainWindow::selectTeacherScheduleOptions(
 }
 
 // 生徒に登録された教科と教材を選択する
-bool MainWindow::selectStudentSubject(
-    QString *grade,
-    QString *studentName,
-    QString *subjectName,
-    QStringList *materialNames,
-    const QString &title,
-    bool requireSubject,
-    bool includeMaterial,
-    bool allowBlankSelection,
-    QDate *startDate,
-    QDate *endDate)
+std::optional<MainWindow::StudentSubjectSelection> MainWindow::selectStudentSubject(StudentSelectionPurpose purpose)
 {
+    const bool guidanceReport = purpose == StudentSelectionPurpose::GuidanceReport;
+    const bool showDateRange = purpose == StudentSelectionPurpose::DateRange;
+    QString title = "生徒予定表";
+    if (guidanceReport) title = "指導報告書";
+    else if (showDateRange) title = "期間指定の生徒予定表";
+
     bool hasStudents = false;
 
     for (const GradeStudents &gradeStudents : allStudents)
@@ -1453,10 +928,10 @@ bool MainWindow::selectStudentSubject(
         }
     }
 
-    if (!hasStudents && !allowBlankSelection)
+    if (!hasStudents && !guidanceReport)
     {
         QMessageBox::information(this, title, "生徒が登録されていません。");
-        return false;
+        return std::nullopt;
     }
 
     QDialog dialog(this);
@@ -1466,18 +941,13 @@ bool MainWindow::selectStudentSubject(
     QFormLayout formLayout(&dialog);
     QListWidget gradeListWidget(&dialog);
     QListWidget studentListWidget(&dialog);
-    const bool showSubject = subjectName != nullptr || requireSubject || includeMaterial;
-    QListWidget *subjectListWidget = showSubject ? new QListWidget(&dialog) : nullptr;
-    QListWidget *materialListWidget = includeMaterial ? new QListWidget(&dialog) : nullptr;
-    const bool showDateRange = startDate != nullptr && endDate != nullptr;
-    const QDate defaultStartDate =
-        showDateRange && startDate->isValid()
-            ? *startDate
-            : (scheduleMonday.isValid() ? scheduleMonday : mondayOf(QDate::currentDate()));
-    const QDate defaultEndDate =
-        showDateRange && endDate->isValid() && *endDate >= defaultStartDate
-            ? *endDate
-            : defaultStartDate.addDays(6);
+    auto *subjectListWidget = new QListWidget(&dialog);
+    auto *materialListWidget = guidanceReport ? new QListWidget(&dialog) : nullptr;
+    const QDate defaultStartDate = showDateRange && studentScheduleRangeStartDate.isValid()
+        ? studentScheduleRangeStartDate
+        : (scheduleMonday.isValid() ? scheduleMonday : mondayOf(QDate::currentDate()));
+    const QDate defaultEndDate = showDateRange && studentScheduleRangeEndDate >= defaultStartDate
+        ? studentScheduleRangeEndDate : defaultStartDate.addDays(6);
     QDateEdit startDateEdit(defaultStartDate, &dialog);
     QDateEdit endDateEdit(defaultEndDate, &dialog);
 
@@ -1543,18 +1013,10 @@ bool MainWindow::selectStudentSubject(
     gradeListWidget.setMinimumWidth(120);
     studentListWidget.setMinimumWidth(180);
 
-    if (subjectListWidget != nullptr)
-    {
-        subjectListWidget->setMinimumWidth(160);
-    }
+    subjectListWidget->setMinimumWidth(160);
 
     auto updateSubjectNames = [&]()
     {
-        if (subjectListWidget == nullptr)
-        {
-            return;
-        }
-
         const QString currentSubject = currentListText(*subjectListWidget);
         subjectListWidget->clear();
 
@@ -1592,10 +1054,6 @@ bool MainWindow::selectStudentSubject(
         {
             subjectListWidget->setCurrentItem(matches.first());
         }
-        else if (requireSubject && !allowBlankSelection && subjectListWidget->count() > 0)
-        {
-            subjectListWidget->setCurrentRow(0);
-        }
     };
 
     auto updateStudentNames = [&]()
@@ -1631,7 +1089,7 @@ bool MainWindow::selectStudentSubject(
         {
             studentListWidget.setCurrentItem(matches.first());
         }
-        else if (!allowBlankSelection && studentListWidget.count() > 0)
+        else if (!guidanceReport && studentListWidget.count() > 0)
         {
             studentListWidget.setCurrentRow(0);
         }
@@ -1652,7 +1110,7 @@ bool MainWindow::selectStudentSubject(
              materialNamesForStudentSubject(
                  currentListText(gradeListWidget),
                  currentListText(studentListWidget),
-                 subjectListWidget != nullptr ? currentListText(*subjectListWidget) : QString()))
+                 currentListText(*subjectListWidget)))
         {
             const QString materialName = material.trimmed();
 
@@ -1673,7 +1131,7 @@ bool MainWindow::selectStudentSubject(
         }
     };
 
-    if (!allowBlankSelection && gradeListWidget.count() > 0)
+    if (!guidanceReport && gradeListWidget.count() > 0)
     {
         gradeListWidget.setCurrentRow(0);
     }
@@ -1701,25 +1159,19 @@ bool MainWindow::selectStudentSubject(
             updateMaterialNames();
         });
 
-    if (subjectListWidget != nullptr)
-    {
-        connect(
-            subjectListWidget,
-            &QListWidget::itemSelectionChanged,
-            &dialog,
-            [&]()
-            {
-                updateMaterialNames();
-            });
-    }
+    connect(
+        subjectListWidget,
+        &QListWidget::itemSelectionChanged,
+        &dialog,
+        [&]()
+        {
+            updateMaterialNames();
+        });
 
     formLayout.addRow("学年", &gradeListWidget);
     formLayout.addRow("生徒名", &studentListWidget);
 
-    if (showSubject)
-    {
-        formLayout.addRow("教科", subjectListWidget);
-    }
+    formLayout.addRow("教科", subjectListWidget);
 
     if (materialListWidget != nullptr)
     {
@@ -1751,67 +1203,33 @@ bool MainWindow::selectStudentSubject(
 
     if (dialog.exec() != QDialog::Accepted)
     {
-        return false;
+        return std::nullopt;
     }
 
-    if (currentListText(studentListWidget).isEmpty() && !allowBlankSelection)
+    if (currentListText(studentListWidget).isEmpty() && !guidanceReport)
     {
         QMessageBox::information(this, title, "生徒を選択してください。");
-        return false;
+        return std::nullopt;
     }
 
-    if (requireSubject &&
-        subjectListWidget != nullptr &&
-        currentListText(*subjectListWidget).isEmpty() &&
-        !allowBlankSelection)
+    StudentSubjectSelection selection;
+    selection.grade = currentListText(gradeListWidget);
+    selection.studentName = currentListText(studentListWidget);
+    selection.subjectName = currentListText(*subjectListWidget);
+    if (materialListWidget)
     {
-        QMessageBox::information(this, title, "教科を選択してください。");
-        return false;
-    }
-
-    if (grade != nullptr)
-    {
-        *grade = currentListText(gradeListWidget);
-    }
-
-    if (studentName != nullptr)
-    {
-        *studentName = currentListText(studentListWidget);
-    }
-
-    if (subjectName != nullptr)
-    {
-        *subjectName =
-            subjectListWidget != nullptr
-                ? currentListText(*subjectListWidget)
-                : QString();
-    }
-
-    if (materialNames != nullptr)
-    {
-        materialNames->clear();
-
-        if (materialListWidget != nullptr)
+        for (int i = 0; i < materialListWidget->count(); ++i)
         {
-            for (int i = 0; i < materialListWidget->count(); ++i)
-            {
-                const QListWidgetItem *item = materialListWidget->item(i);
-
-                if (item != nullptr && item->checkState() == Qt::Checked)
-                {
-                    materialNames->append(item->text().trimmed());
-                }
-            }
+            const auto *item = materialListWidget->item(i);
+            if (item && item->checkState() == Qt::Checked) selection.materialNames.append(item->text().trimmed());
         }
     }
-
     if (showDateRange)
     {
-        *startDate = startDateEdit.date();
-        *endDate = endDateEdit.date();
+        selection.startDate = startDateEdit.date();
+        selection.endDate = endDateEdit.date();
     }
-
-    return true;
+    return selection;
 }
 
 // 指定日より後にある生徒の最初の授業を探す
@@ -2311,84 +1729,11 @@ void MainWindow::renderTeacherDailyReportForPrint(
         return;
     }
 
-    const QRectF pageRect =
-        printer->pageLayout().paintRectPixels(printer->resolution());
-    const qreal scale = qMax(1.0, printer->resolution() / 96.0);
-    const QRectF area = pageRect.adjusted(60 * scale, 60 * scale, -60 * scale, -60 * scale);
-    const QVector<TeacherScheduleBlock> blocks =
-        teacherScheduleBlocks(
-            teacherName,
-            date,
-            teacherScheduleIncludeEmptySlots != 0);
-    const int blocksPerPage =
-        qBound(1, teacherScheduleBlocksPerPage, 20);
-    const int bodyFontSize =
-        qBound(5, teacherScheduleFontPointSize, 24);
-    int oneOnOneBlockCount = 0;
-    int oneOnTwoBlockCount = 0;
-    int highSchoolStudentCount = 0;
+    const auto blocks = teacherScheduleBlocks(teacherName, date, teacherScheduleIncludeEmptySlots != 0);
+    TeacherDailyReportPrint::Report report{teacherName, date, {}};
+    report.blocks.reserve(blocks.size());
 
-    for (const TeacherScheduleBlock &block : blocks)
-    {
-        if (block.entries.isEmpty())
-        {
-            continue;
-        }
-
-        if (block.entries.size() >= 2)
-        {
-            ++oneOnTwoBlockCount;
-        }
-        else
-        {
-            ++oneOnOneBlockCount;
-        }
-
-        for (const LessonRecord &entry : block.entries)
-        {
-            if (entry.studentGrade.contains("高"))
-            {
-                ++highSchoolStudentCount;
-            }
-        }
-    }
-
-    auto setFont = [&painter](bool bold, int pointSize)
-    {
-        QFont font = painter.font();
-        font.setBold(bold);
-        font.setPointSize(pointSize);
-        painter.setFont(font);
-    };
-
-    auto drawText = [&](const QRectF &rect, const QString &text, int alignment, bool bold = false)
-    {
-        const QFont previousFont = painter.font();
-        const QPen previousPen = painter.pen();
-        setFont(bold, bold ? bodyFontSize + 2 : bodyFontSize);
-        painter.setPen(Qt::black);
-        painter.drawText(
-            rect.adjusted(4 * scale, 2 * scale, -4 * scale, -2 * scale),
-            alignment | Qt::TextWordWrap,
-            text);
-        painter.setFont(previousFont);
-        painter.setPen(previousPen);
-    };
-
-    auto drawPageHeader = [&]()
-    {
-        const QString dayText =
-            scheduleDayNameText(QStringList{"月", "火", "水", "木", "金", "土", "日"}.value(date.dayOfWeek() - 1));
-        drawText(
-            QRectF(area.left(), area.top(), area.width(), 50 * scale),
-            QString("%1 授業予定　%2")
-                .arg(teacherName)
-                .arg(QString("%1（%2）").arg(date.toString("yyyy/MM/dd"), dayText)),
-            Qt::AlignLeft | Qt::AlignVCenter,
-            true);
-    };
-
-    auto lessonScheduleText = [this](
+    auto lessonScheduleText = [](
                                   const LessonRecord &entry,
                                   const QString &label,
                                   bool includeDate = true) -> QString
@@ -2449,478 +1794,34 @@ void MainWindow::renderTeacherDailyReportForPrint(
         return lines.join('\n');
     };
 
-    auto drawStudentSlot =
-        [&](const QRectF &rect, const LessonRecord *entry)
+    // 保存週や生徒マスターの検索をここで済ませ、描画には埋める枠と文面だけを渡す。
+    for (const TeacherScheduleBlock &block : blocks)
     {
-        painter.setPen(QPen(Qt::black, 2));
-        painter.drawRect(rect);
+        const int count = block.entries.size();
+        if (count >= 2) ++report.oneOnTwoBlockCount;
+        else if (count == 1) ++report.oneOnOneBlockCount;
 
-        const qreal attendanceWidth = 190 * scale;
-        const QRectF infoRect(
-            rect.left(),
-            rect.top(),
-            rect.width() - attendanceWidth,
-            rect.height());
-        const QRectF attendanceRect(
-            infoRect.right(),
-            rect.top(),
-            attendanceWidth,
-            rect.height());
-        painter.drawLine(
-            QPointF(attendanceRect.left(), attendanceRect.top()),
-            QPointF(attendanceRect.left(), attendanceRect.bottom()));
-
-        const QString blank = "　　　";
-        QString gradeText = blank;
-        QString studentText = blank;
-        QString subjectText = blank;
-        QString studentMemo;
-        QString lessonMemo;
-        QString nextText;
-
-        if (entry != nullptr)
+        int slotCount = teacherScheduleIncludeEmptyStudentSlots != 0 ? MaxStudentPerTeacher : 1;
+        for (const auto &entry : block.entries) slotCount = qMax(slotCount, entry.studentIndex + 1);
+        TeacherDailyReportPrint::Block input{block.period, QVector<std::optional<TeacherDailyReportPrint::Student>>(slotCount)};
+        for (const auto &entry : block.entries)
         {
-            gradeText = entry->studentGrade.trimmed();
-            studentText = entry->studentName.trimmed();
-            subjectText = entry->subject.trimmed();
-            if (const auto *subject = studentSubjectFor(entry->studentGrade, entry->studentName, entry->subject))
-            {
-                lessonMemo = subject->lessonMemo.trimmed();
-            }
-            nextText = nextLessonText(*entry);
-
+            if (entry.studentGrade.contains("高")) ++report.highSchoolStudentCount;
+            const auto *subject = studentSubjectFor(entry.studentGrade, entry.studentName, entry.subject);
+            const QString lessonMemo = subject ? subject->lessonMemo.trimmed() : QString();
+            const QString nextText = nextLessonText(entry);
             StudentData student;
-
-            if (findStudentData(entry->studentGrade, entry->studentName, &student))
-            {
-                studentMemo = student.memo.trimmed();
-            }
+            const QString studentMemo = findStudentData(entry.studentGrade, entry.studentName, &student)
+                ? student.memo.trimmed() : QString();
+            input.students[entry.studentIndex] = TeacherDailyReportPrint::Student{
+                entry.studentGrade.trimmed(), entry.studentName.trimmed(), entry.subject.trimmed(),
+                nextText, studentMemo, lessonMemo};
         }
-
-        if (gradeText.isEmpty())
-        {
-            gradeText = blank;
-        }
-
-        if (studentText.isEmpty())
-        {
-            studentText = blank;
-        }
-
-        if (subjectText.isEmpty())
-        {
-            subjectText = blank;
-        }
-
-        const QString profileText =
-            teacherScheduleOneLessonPerLine != 0
-                ? QString("%1\n%2\n%3").arg(gradeText, studentText, subjectText)
-                : QString("%1　%2　%3").arg(gradeText, studentText, subjectText);
-
-        drawText(
-            infoRect,
-            profileText,
-            Qt::AlignCenter);
-
-        if (entry != nullptr)
-        {
-            drawText(
-                attendanceRect,
-                QString("出席・遅刻（　　）分・欠席\n%1\n生徒メモ：%2\n授業メモ：%3")
-                    .arg(nextText)
-                    .arg(studentMemo)
-                    .arg(lessonMemo),
-                Qt::AlignLeft | Qt::AlignTop);
-            return;
-        }
-
-        drawText(
-            attendanceRect,
-            "出席・遅刻（　　）分・欠席",
-            Qt::AlignLeft | Qt::AlignTop);
-    };
-
-    auto drawBlock = [&](const QRectF &blockRect, const TeacherScheduleBlock &block)
-    {
-        painter.setPen(QPen(Qt::black, 2));
-        painter.drawRect(blockRect);
-
-        const qreal periodWidth = 115 * scale;
-        const QRectF periodRect(
-            blockRect.left(),
-            blockRect.top(),
-            periodWidth,
-            blockRect.height());
-        painter.drawLine(
-            QPointF(periodRect.right(), blockRect.top()),
-            QPointF(periodRect.right(), blockRect.bottom()));
-        drawText(
-            periodRect,
-            block.period,
-            Qt::AlignCenter,
-            true);
-
-        const QRectF contentRect =
-            blockRect.adjusted(periodWidth, 0, 0, 0);
-        int highestStudentIndex = -1;
-
-        for (const LessonRecord &entry : block.entries)
-        {
-            highestStudentIndex = qMax(highestStudentIndex, entry.studentIndex);
-        }
-
-        const int slotCount =
-            qMax(
-                1,
-                teacherScheduleIncludeEmptyStudentSlots != 0
-                    ? qMax(MaxStudentPerTeacher, highestStudentIndex + 1)
-                    : highestStudentIndex + 1);
-
-        auto entryForStudentSlot = [&](int studentIndex) -> const LessonRecord *
-        {
-            for (const LessonRecord &entry : block.entries)
-            {
-                if (entry.studentIndex == studentIndex)
-                {
-                    return &entry;
-                }
-            }
-
-            return nullptr;
-        };
-
-        if (teacherScheduleOneLessonPerLine != 0)
-        {
-            const qreal slotWidth = contentRect.width() / slotCount;
-
-            for (int i = 0; i < slotCount; ++i)
-            {
-                const QRectF slot(
-                    contentRect.left() + slotWidth * i,
-                    contentRect.top(),
-                    i == slotCount - 1
-                        ? contentRect.right() - (contentRect.left() + slotWidth * i)
-                        : slotWidth,
-                    contentRect.height());
-                const LessonRecord *entry = entryForStudentSlot(i);
-                drawStudentSlot(slot, entry);
-            }
-
-            return;
-        }
-
-        const qreal slotHeight = contentRect.height() / slotCount;
-
-        for (int i = 0; i < slotCount; ++i)
-        {
-            const QRectF slot(
-                contentRect.left(),
-                contentRect.top() + slotHeight * i,
-                contentRect.width(),
-                i == slotCount - 1
-                    ? contentRect.bottom() - (contentRect.top() + slotHeight * i)
-                    : slotHeight);
-            const LessonRecord *entry = entryForStudentSlot(i);
-            drawStudentSlot(slot, entry);
-        }
-    };
-
-    auto drawFooter = [&](qreal y)
-    {
-        const qreal footerHeight = 126 * scale;
-        const QRectF footer(area.left(), y, area.width(), footerHeight);
-        painter.setPen(QPen(Qt::black, 2));
-        painter.drawRect(footer);
-
-        const qreal summaryWidth = 230 * scale;
-        const QRectF summaryRect(
-            footer.right() - summaryWidth,
-            footer.top(),
-            summaryWidth,
-            footer.height());
-        const QRectF workRect(
-            footer.left(),
-            footer.top(),
-            footer.width() - summaryWidth,
-            footer.height());
-
-        painter.drawLine(
-            QPointF(summaryRect.left(), summaryRect.top()),
-            QPointF(summaryRect.left(), summaryRect.bottom()));
-
-        drawText(
-            QRectF(workRect.left(), workRect.top(), workRect.width(), workRect.height() / 2.0),
-            "交通費：通常・なし・変更あり（　　　　　　　）",
-            Qt::AlignLeft | Qt::AlignVCenter,
-            true);
-        drawText(
-            QRectF(workRect.left(), workRect.top() + workRect.height() / 2.0, workRect.width(), workRect.height() / 2.0),
-            "その他業務：",
-            Qt::AlignLeft | Qt::AlignVCenter,
-            true);
-        drawText(
-            summaryRect,
-            QString("1：1のコマ数：%1\n1：2のコマ数：%2\n高校生人数：%3")
-                .arg(oneOnOneBlockCount)
-                .arg(oneOnTwoBlockCount)
-                .arg(highSchoolStudentCount),
-            Qt::AlignLeft | Qt::AlignVCenter,
-            true);
-    };
-
-    drawPageHeader();
-
-    if (blocks.isEmpty())
-    {
-        drawText(
-            QRectF(area.left(), area.top() + 42 * scale, area.width(), 80 * scale),
-            "今日の授業は見つかりませんでした。",
-            Qt::AlignCenter);
-        drawFooter(area.bottom() - 126 * scale);
-        return;
+        report.blocks.append(std::move(input));
     }
 
-    const qreal headerHeight = 42 * scale;
-    const qreal gap = 8 * scale;
-    const qreal footerHeight = 132 * scale;
-    const qreal blockHeight =
-        (area.height() - headerHeight - gap * (blocksPerPage - 1) - footerHeight) /
-        blocksPerPage;
-    qreal y = area.top() + headerHeight;
-    int blockOnPage = 0;
-
-    for (int i = 0; i < blocks.size(); ++i)
-    {
-        if (blockOnPage >= blocksPerPage)
-        {
-            printer->newPage();
-            drawPageHeader();
-            y = area.top() + headerHeight;
-            blockOnPage = 0;
-        }
-
-        drawBlock(QRectF(area.left(), y, area.width(), blockHeight), blocks[i]);
-        y += blockHeight + gap;
-        ++blockOnPage;
-    }
-
-    if (y + footerHeight > area.bottom())
-    {
-        printer->newPage();
-        drawPageHeader();
-        y = area.top() + headerHeight;
-    }
-
-    drawFooter(y);
-}
-
-// 講師の月間給与明細を印刷デバイスへ描画する
-void MainWindow::renderSalaryStatementForPrint(
-    QPrinter *printer,
-    const QString &teacherName,
-    const QDate &month,
-    const QVector<int> &deductions,
-    const QVector<TeacherDailyPayData> &dailyPays)
-{
-    if (!validateSalarySources(teacherName, month)) { printer->abort(); return; }
-    QPainter painter(printer);
-
-    if (!painter.isActive())
-    {
-        return;
-    }
-
-    const QRectF pageRect =
-        printer->pageLayout().paintRectPixels(printer->resolution());
-    const qreal scale = qMax(1.0, printer->resolution() / 96.0);
-    const QRectF area = pageRect.adjusted(
-        50 * scale,
-        45 * scale,
-        -50 * scale,
-        -45 * scale);
-    const auto rates = salaryRatesFor(teacherName);
-    const auto days = salaryDaySummaries(teacherName, month);
-    if (!days) { printer->abort(); return; }
-    const auto statement = SalaryCalculation::makeStatement(*days, rates, teacherName, dailyPays, deductions);
-    const QDate monthStart(month.year(), month.month(), 1);
-    const QDate monthEnd(month.year(), month.month(), month.daysInMonth());
-
-    auto drawBoxText = [&painter, this](
-                           const QRectF &rect,
-                           const QString &text,
-                           int alignment,
-                           bool bold = false)
-    {
-        painter.drawRect(rect);
-        drawSchedulePrintText(
-            &painter,
-            rect.adjusted(3, 1, -3, -1),
-            text,
-            alignment,
-            bold);
-    };
-
-    drawSchedulePrintText(
-        &painter,
-        QRectF(area.left(), area.top(), area.width() * 0.35, 42 * scale),
-        QString("%1年 %2月分").arg(month.year()).arg(month.month()),
-        Qt::AlignCenter,
-        true);
-    drawSchedulePrintText(
-        &painter,
-        QRectF(area.left() + area.width() * 0.35, area.top(), area.width() * 0.65, 42 * scale),
-        "給与支払明細書",
-        Qt::AlignCenter,
-        true);
-
-    const qreal infoTop = area.top() + 44 * scale;
-    drawSchedulePrintText(
-        &painter,
-        QRectF(area.left(), infoTop, area.width() * 0.5, 24 * scale),
-        QString("給与計算期間　%1　～　%2")
-            .arg(monthStart.toString("yyyy年M月d日"))
-            .arg(monthEnd.toString("yyyy年M月d日")),
-        Qt::AlignLeft | Qt::AlignVCenter);
-    drawSchedulePrintText(
-        &painter,
-        QRectF(area.left(), infoTop + 26 * scale, area.width() * 0.5, 24 * scale),
-        "片倉町駅前教室",
-        Qt::AlignLeft | Qt::AlignVCenter);
-    drawSchedulePrintText(
-        &painter,
-        QRectF(area.left() + area.width() * 0.55, infoTop + 26 * scale, area.width() * 0.45, 24 * scale),
-        QString("講師　%1").arg(teacherName),
-        Qt::AlignLeft | Qt::AlignVCenter);
-
-    const qreal tableTop = area.top() + 100 * scale;
-    const qreal rowHeight = 20 * scale;
-    const QVector<qreal> widths = {
-        82 * scale,
-        54 * scale,
-        58 * scale,
-        54 * scale,
-        58 * scale,
-        74 * scale,
-        74 * scale,
-        74 * scale,
-        96 * scale};
-    QStringList headers = {
-        "勤務日",
-        "1:2授業",
-        "コマ給",
-        "1:1授業",
-        "コマ給",
-        "高校生手当",
-        "業務給",
-        "交通費",
-        "小計"};
-
-    qreal x = area.left();
-
-    for (int i = 0; i < headers.size(); ++i)
-    {
-        drawBoxText(
-            QRectF(x, tableTop, widths[i], rowHeight),
-            headers[i],
-            Qt::AlignCenter,
-            true);
-        x += widths[i];
-    }
-
-    qreal y = tableTop + rowHeight;
-
-    for (int dayIndex = 1; dayIndex <= month.daysInMonth(); ++dayIndex)
-    {
-        const QDate currentDay(month.year(), month.month(), dayIndex);
-        const auto summary = statement.days.value(currentDay);
-        const int subtotal = summary.total(rates);
-        QStringList row = {
-            currentDay.toString("M月d日"),
-            summary.oneOnTwoCount > 0 ? QString::number(summary.oneOnTwoCount) : QString(),
-            summary.oneOnTwoCount > 0 ? QString::number(rates.oneOnTwo) : QString(),
-            summary.oneOnOneCount > 0 ? QString::number(summary.oneOnOneCount) : QString(),
-            summary.oneOnOneCount > 0 ? QString::number(rates.oneOnOne) : QString(),
-            summary.highSchoolAllowanceCount > 0
-                ? QString::number(summary.highSchoolAllowanceCount * rates.highSchool)
-                : QString(),
-            summary.businessPay > 0 ? QString::number(summary.businessPay) : QString(),
-            summary.transportPay > 0 ? QString::number(summary.transportPay) : QString(),
-            subtotal > 0 ? moneyText(subtotal) : QString("-")};
-
-        x = area.left();
-
-        for (int i = 0; i < row.size(); ++i)
-        {
-            drawBoxText(
-                QRectF(x, y, widths[i], rowHeight),
-                row[i],
-                i == 0 ? Qt::AlignCenter : Qt::AlignRight | Qt::AlignVCenter);
-            x += widths[i];
-        }
-
-        y += rowHeight;
-    }
-
-    const QRectF totalLabel(area.left() + 420 * scale, y + 8 * scale, 100 * scale, 24 * scale);
-    const QRectF totalBox(area.left() + 520 * scale, y + 8 * scale, 128 * scale, 24 * scale);
-    drawSchedulePrintText(
-        &painter,
-        totalLabel,
-        "支給額合計",
-        Qt::AlignRight | Qt::AlignVCenter);
-    drawBoxText(
-        totalBox,
-        QString("￥ %1").arg(moneyText(statement.grossPay)),
-        Qt::AlignRight | Qt::AlignVCenter,
-        true);
-
-    y += 56 * scale;
-    drawSchedulePrintText(
-        &painter,
-        QRectF(area.left(), y, area.width(), 24 * scale),
-        "控除",
-        Qt::AlignLeft | Qt::AlignVCenter);
-
-    QStringList deductionHeaders = {
-        "住民税", "所得税", "厚生年金", "健康保険", "雇用保険"};
-    x = area.left();
-
-    for (int i = 0; i < deductionHeaders.size(); ++i)
-    {
-        const int deduction = statement.deductions[i];
-
-        drawBoxText(QRectF(x, y + 26 * scale, 96 * scale, rowHeight), deductionHeaders[i], Qt::AlignCenter);
-        drawBoxText(QRectF(x, y + 26 * scale + rowHeight, 96 * scale, rowHeight), moneyText(deduction), Qt::AlignCenter);
-        x += 96 * scale;
-    }
-
-    const QRectF deductionTotalLabel(area.left() + 420 * scale, y + 58 * scale, 100 * scale, 24 * scale);
-    const QRectF deductionTotalBox(area.left() + 520 * scale, y + 58 * scale, 128 * scale, 24 * scale);
-    drawSchedulePrintText(
-        &painter,
-        deductionTotalLabel,
-        "控除額合計",
-        Qt::AlignRight | Qt::AlignVCenter);
-    drawBoxText(
-        deductionTotalBox,
-        statement.deductionTotal > 0
-            ? QString("￥ %1").arg(moneyText(statement.deductionTotal))
-            : QString("￥ -"),
-        Qt::AlignRight | Qt::AlignVCenter,
-        true);
-
-    const QRectF payLabel(area.left() + 360 * scale, area.bottom() - 50 * scale, 120 * scale, 36 * scale);
-    const QRectF payBox(area.left() + 490 * scale, area.bottom() - 58 * scale, 160 * scale, 46 * scale);
-    drawSchedulePrintText(
-        &painter,
-        payLabel,
-        "差引支給額",
-        Qt::AlignRight | Qt::AlignVCenter);
-    drawBoxText(
-        payBox,
-        QString("￥ %1").arg(moneyText(statement.netPay())),
-        Qt::AlignRight | Qt::AlignVCenter,
-        true);
+    TeacherDailyReportPrint::render(printer, painter, report,
+        {teacherScheduleBlocksPerPage, teacherScheduleFontPointSize, teacherScheduleOneLessonPerLine != 0});
 }
 
 // 1件分の指導報告書様式を印刷デバイスへ描画する
@@ -2931,438 +1832,14 @@ void MainWindow::renderGuidanceReportFormatForPrint(
     const QString &subjectName,
     const QStringList &materialNames)
 {
-    QPainter painter(printer);
-
-    if (!painter.isActive())
-    {
-        return;
-    }
-
-    painter.setRenderHint(QPainter::Antialiasing, false);
-
-    const QRectF pageRect =
-        printer->pageLayout().paintRectPixels(printer->resolution());
-    const qreal scale = qMax(1.0, printer->resolution() / 96.0);
-    const QRectF area = pageRect.adjusted(
-        38 * scale,
-        32 * scale,
-        -38 * scale,
-        -32 * scale);
-
-    auto reportColor = [](const QString &colorName, const QColor &fallback) -> QColor
-    {
-        const QColor color(colorName);
-        return color.isValid() ? color : fallback;
-    };
-
-    auto reportPen = [scale](const QColor &color, int width) -> QPen
-    {
-        QPen pen(color);
-
-        if (width <= 0)
-        {
-            pen.setStyle(Qt::NoPen);
-            return pen;
-        }
-
-        pen.setWidthF(width * scale);
-        return pen;
-    };
-
-    const QColor titleTextColor =
-        reportColor(guidanceReportTitleColor, Qt::black);
-    const QColor infoTextColor =
-        reportColor(guidanceReportInfoColor, Qt::black);
-    const QColor boldTextColor =
-        reportColor(guidanceReportBoldTextColor, Qt::black);
-    const QColor normalTextColor =
-        reportColor(guidanceReportTextColor, Qt::black);
-    const QPen outerPen =
-        reportPen(reportColor(guidanceReportOuterLineColor, Qt::black), guidanceReportOuterLineWidth);
-    const QPen normalPen =
-        reportPen(reportColor(guidanceReportLineColor, Qt::black), guidanceReportLineWidth);
-    const QPen lightPen =
-        reportPen(reportColor(guidanceReportGridLineColor, QColor(205, 205, 205)), guidanceReportGridLineWidth);
-
-    auto setFont = [&painter](bool bold, int pointSize)
-    {
-        QFont font = painter.font();
-        font.setBold(bold);
-        font.setPointSize(pointSize);
-        painter.setFont(font);
-    };
-
-    auto drawText = [&](
-                        const QRectF &rect,
-                        const QString &text,
-                        int alignment,
-                        bool bold = false,
-                        int pointSize = 0,
-                        const QColor &textColor = QColor())
-    {
-        const QFont previousFont = painter.font();
-        const QPen previousPen = painter.pen();
-        const int effectivePointSize =
-            pointSize > 0
-                ? pointSize
-                : (bold ? guidanceReportBoldFontPointSize : guidanceReportTextFontPointSize);
-        const QColor effectiveColor =
-            textColor.isValid()
-                ? textColor
-                : (bold ? boldTextColor : normalTextColor);
-
-        setFont(bold, effectivePointSize);
-        painter.setPen(effectiveColor);
-        painter.drawText(rect.adjusted(3 * scale, 1 * scale, -3 * scale, -1 * scale), alignment | Qt::TextWordWrap, text);
-        painter.setFont(previousFont);
-        painter.setPen(previousPen);
-    };
-
-    auto drawBox = [&](const QRectF &rect, const QString &text = QString(), int alignment = Qt::AlignLeft | Qt::AlignVCenter, bool bold = false)
-    {
-        painter.setPen(normalPen);
-        painter.setBrush(Qt::NoBrush);
-        painter.drawRect(rect);
-
-        if (!text.isEmpty())
-        {
-            drawText(rect, text, alignment, bold);
-        }
-    };
-
-    auto drawSquareGrid = [&](const QRectF &rect, int columns, int rows)
-    {
-        if (columns <= 0 || rows <= 0)
-        {
-            return;
-        }
-
-        const qreal cellSize = qMin(rect.width() / columns, rect.height() / rows);
-        const qreal gridWidth = cellSize * columns;
-        const qreal gridHeight = cellSize * rows;
-        const QRectF gridRect(
-            rect.left() + (rect.width() - gridWidth) / 2.0,
-            rect.top() + (rect.height() - gridHeight) / 2.0,
-            gridWidth,
-            gridHeight);
-
-        painter.save();
-        painter.setPen(lightPen);
-
-        for (int column = 1; column < columns; ++column)
-        {
-            const qreal x = gridRect.left() + cellSize * column;
-            painter.drawLine(QPointF(x, gridRect.top()), QPointF(x, gridRect.bottom()));
-        }
-
-        for (int row = 1; row < rows; ++row)
-        {
-            const qreal y = gridRect.top() + cellSize * row;
-            painter.drawLine(QPointF(gridRect.left(), y), QPointF(gridRect.right(), y));
-        }
-
-        painter.restore();
-    };
-
-    auto drawHeaderRow = [&](const QRectF &rect, const QStringList &headers, const QVector<qreal> &weights)
-    {
-        const qreal totalWeight = std::accumulate(weights.cbegin(), weights.cend(), 0.0);
-        qreal x = rect.left();
-
-        for (int i = 0; i < headers.size(); ++i)
-        {
-            const qreal width =
-                i == headers.size() - 1
-                    ? rect.right() - x
-                    : rect.width() * weights.value(i, 1.0) / totalWeight;
-            drawBox(QRectF(x, rect.top(), width, rect.height()), headers[i], Qt::AlignCenter, true);
-            x += width;
-        }
-    };
-
-    auto drawTableRow = [&](
-                            const QRectF &rect,
-                            const QStringList &texts,
-                            const QVector<qreal> &weights,
-                            bool bold,
-                            bool cross,
-                            bool centerFirstColumn = false)
-    {
-        const qreal totalWeight = std::accumulate(weights.cbegin(), weights.cend(), 0.0);
-        qreal x = rect.left();
-
-        for (int i = 0; i < texts.size(); ++i)
-        {
-            const qreal width =
-                i == texts.size() - 1
-                    ? rect.right() - x
-                    : rect.width() * weights.value(i, 1.0) / totalWeight;
-            const QRectF cell(x, rect.top(), width, rect.height());
-
-            if (cross)
-            {
-                drawSquareGrid(cell, 2, 2);
-            }
-
-            const bool leftAligned =
-                (i == 0 && !centerFirstColumn) ||
-                texts[i].startsWith("得点：") ||
-                texts[i].startsWith("講師名");
-            drawBox(
-                cell,
-                texts[i],
-                leftAligned ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignCenter,
-                bold);
-            x += width;
-        }
-    };
-
-    auto drawAssignmentRow = [&](const QRectF &rect, const QVector<qreal> &weights)
-    {
-        const qreal totalWeight = std::accumulate(weights.cbegin(), weights.cend(), 0.0);
-        const QVector<int> gridColumns = {4, 8, 12};
-        qreal x = rect.left();
-
-        for (int i = 0; i < weights.size(); ++i)
-        {
-            const qreal width =
-                i == weights.size() - 1
-                    ? rect.right() - x
-                    : rect.width() * weights.value(i, 1.0) / totalWeight;
-            const QRectF cell(x, rect.top(), width, rect.height());
-            drawSquareGrid(cell, gridColumns.value(i, 4), 2);
-            drawBox(cell);
-            x += width;
-        }
-    };
-
-    auto drawInputBlock = [&](const QRectF &blockRect)
-    {
-        painter.setPen(outerPen);
-        painter.setBrush(Qt::NoBrush);
-        painter.drawRect(blockRect);
-
-        const qreal padding = 7 * scale;
-        const QRectF inner = blockRect.adjusted(padding, padding, -padding, -padding);
-        const qreal sectionLabelHeight = 20 * scale;
-        const qreal sidePadding = 5 * scale;
-        const qreal inputRowHeight =
-            qMax(20 * scale, (inner.height() - sectionLabelHeight - sidePadding * 2.0) / 14.0);
-        const qreal topRowHeight = inputRowHeight;
-        const qreal nextRowHeight = inputRowHeight;
-        const qreal top = inner.top();
-        const qreal bottom = inner.bottom();
-
-        const qreal bodyTop = top;
-        const qreal nextTop = bottom - nextRowHeight;
-        const QRectF body(inner.left(), bodyTop, inner.width(), nextTop - bodyTop);
-        const qreal halfWidth = body.width() / 2.0;
-        const QRectF leftBox(body.left(), body.top(), halfWidth, body.height());
-        const QRectF rightBox(leftBox.right(), body.top(), body.right() - leftBox.right(), body.height());
-
-        painter.setPen(normalPen);
-        painter.drawRect(leftBox);
-        painter.drawRect(rightBox);
-
-        const QRectF left = leftBox.adjusted(sidePadding, sidePadding, -sidePadding, -sidePadding);
-        const QRectF right = rightBox.adjusted(sidePadding, sidePadding, -sidePadding, -sidePadding);
-
-        const QVector<qreal> leftTopWeights = {1.0, 1.0};
-        const QVector<qreal> rightTopWeights = {6.0, 6.0};
-        drawTableRow(
-            QRectF(left.left(), left.top(), left.width(), topRowHeight),
-            {"ㅤㅤ月　　　日（　　　）", "：　　　～　　　："},
-            leftTopWeights,
-            false,
-            false,
-            true);
-        drawTableRow(
-            QRectF(right.left(), right.top(), right.width(), topRowHeight),
-            {"出席 ・ 遅刻（　　）分", "講師名：      "},
-            rightTopWeights,
-            false,
-            false,
-            true);
-
-        qreal y = left.top();
-        y += topRowHeight;
-        const qreal unitHeight = inputRowHeight;
-        drawBox(QRectF(left.left(), y, left.width(), unitHeight), "単元名：        ");
-        y += unitHeight;
-
-        const qreal materialTableHeight = inputRowHeight * 4.0;
-        const qreal materialRowHeight = materialTableHeight / 4.0;
-        const QVector<qreal> materialWeights = {1.0, 1.0};
-        drawHeaderRow(
-            QRectF(left.left(), y, left.width(), materialRowHeight),
-            {"教材名", "ページ・問題番号"},
-            materialWeights);
-        y += materialRowHeight;
-
-        for (int i = 0; i < 3; ++i)
-        {
-            drawTableRow(
-                QRectF(left.left(), y, left.width(), materialRowHeight),
-                {materialNames.value(i), ""},
-                materialWeights,
-                false,
-                false,
-                true);
-            y += materialRowHeight;
-        }
-
-        drawText(
-            QRectF(left.left(), y, left.width(), sectionLabelHeight),
-            "宿題実施状況",
-            Qt::AlignLeft | Qt::AlignVCenter,
-            true);
-        y += sectionLabelHeight;
-
-        const QRectF homeworkStatusRect(
-            left.left(),
-            y,
-            left.width(),
-            inputRowHeight * 7.0);
-        const qreal evaluationGap = 3 * scale;
-        const qreal homeworkStatusRowHeight =
-            (homeworkStatusRect.height() - evaluationGap) / 7.0;
-        const QVector<qreal> homeworkStatusWeights = {3.0, 7.0};
-        const QStringList homeworkLabels = {
-            "宿題項目",
-            "",
-            "",
-            "テスト"};
-        const QStringList homeworkValues = {
-            "評価",
-            "１　・　２　・　３　・　４　・　５",
-            "１　・　２　・　３　・　４　・　５",
-            "得点：　　/　　 内容："};
-        const QStringList evaluationLabels = {
-            "問題正答率",
-            "理解度",
-            "集中度"};
-        const QStringList evaluationValues = {
-            "１　・　２　・　３　・　４　・　５",
-            "１　・　２　・　３　・　４　・　５",
-            "１　・　２　・　３　・　４　・　５"};
-
-        for (int i = 0; i < homeworkLabels.size(); ++i)
-        {
-            drawTableRow(
-                QRectF(homeworkStatusRect.left(), homeworkStatusRect.top() + homeworkStatusRowHeight * i, homeworkStatusRect.width(), homeworkStatusRowHeight),
-                {homeworkLabels[i], homeworkValues[i]},
-                homeworkStatusWeights,
-                i == 0,
-                false,
-                true);
-        }
-
-        const qreal evaluationTop =
-            homeworkStatusRect.top() +
-            homeworkStatusRowHeight * homeworkLabels.size() +
-            evaluationGap;
-
-        for (int i = 0; i < evaluationLabels.size(); ++i)
-        {
-            drawTableRow(
-                QRectF(
-                    homeworkStatusRect.left(),
-                    evaluationTop + homeworkStatusRowHeight * i,
-                    homeworkStatusRect.width(),
-                    homeworkStatusRowHeight),
-                {evaluationLabels[i], evaluationValues[i]},
-                homeworkStatusWeights,
-                false,
-                false,
-                true);
-        }
-
-        y = right.top();
-        y += topRowHeight;
-        drawText(
-            QRectF(right.left(), y, right.width(), sectionLabelHeight),
-            "宿題",
-            Qt::AlignLeft | Qt::AlignVCenter,
-            true);
-        y += sectionLabelHeight;
-
-        const qreal rightRowHeight =
-            (right.height() - topRowHeight - sectionLabelHeight * 2.0) / 13.0;
-        const qreal assignmentRowHeight = rightRowHeight;
-        const QVector<qreal> assignmentWeights = {2.0, 4.0, 6.0};
-        drawHeaderRow(
-            QRectF(right.left(), y, right.width(), assignmentRowHeight),
-            {"", "教材名", "ページ・問題番号"},
-            assignmentWeights);
-        y += assignmentRowHeight;
-
-        for (int i = 0; i < 8; ++i)
-        {
-            drawAssignmentRow(
-                QRectF(right.left(), y, right.width(), assignmentRowHeight),
-                assignmentWeights);
-            y += assignmentRowHeight;
-        }
-
-        drawText(
-            QRectF(right.left(), y, right.width(), sectionLabelHeight),
-            "ご家庭への連絡",
-            Qt::AlignLeft | Qt::AlignVCenter,
-            true);
-        y += sectionLabelHeight;
-
-        const qreal messageRowHeight = rightRowHeight;
-
-        for (int i = 0; i < 4; ++i)
-        {
-            const QRectF row(right.left(), y + messageRowHeight * i, right.width(), messageRowHeight);
-            const int columns = qMax(1, qRound(row.width() / (row.height() / 2.0)));
-            drawSquareGrid(row, columns, 2);
-            drawBox(row);
-        }
-
-        const QRectF nextRow(inner.left(), nextTop, inner.width(), nextRowHeight);
-        drawBox(nextRow, "次回予定： 　　  月  　　  日　（　　　）  　　　  ： 　　  ～       教科： 　　　　　   ");
-    };
-
-    const qreal titleHeight = 28 * scale;
-    const qreal infoHeight = 36 * scale;
-    const qreal headerGap = 6 * scale;
-    const qreal blockGap = 10 * scale;
-
-    drawText(
-        QRectF(area.left(), area.top(), area.width(), titleHeight),
-        "指導報告書",
-        Qt::AlignLeft | Qt::AlignVCenter,
-        true,
-        guidanceReportTitleFontPointSize,
-        titleTextColor);
-
-    const QString reportGrade = reportFieldText(grade, 2);
-    const QString reportStudentName =
-        studentName.trimmed().isEmpty()
-            ? reportBlankText(6)
-            : studentNameWithHonorific(grade, studentName, true);
-    const QString reportSubject = reportFieldText(subjectName, 2);
-
-    drawText(
-        QRectF(area.left(), area.top() + titleHeight, area.width(), infoHeight),
-        QString("学年　%1　　　氏名　%2　　　教科　%3ㅤ")
-            .arg(reportGrade)
-            .arg(reportStudentName)
-            .arg(reportSubject),
-        Qt::AlignRight | Qt::AlignVCenter,
-        true,
-        guidanceReportInfoFontPointSize,
-        infoTextColor);
-
-    const qreal blockTop = area.top() + titleHeight + infoHeight + headerGap;
-    const qreal blockHeight = (area.bottom() - blockTop - blockGap) / 2.0;
-
-    drawInputBlock(QRectF(area.left(), blockTop, area.width(), blockHeight));
-    drawInputBlock(QRectF(area.left(), blockTop + blockHeight + blockGap, area.width(), blockHeight));
+    const GuidanceReportPrint::Input input{grade, studentNameWithHonorific(grade, studentName, true), subjectName, materialNames};
+    const GuidanceReportPrint::Style style{
+        guidanceReportTitleFontPointSize, guidanceReportInfoFontPointSize, guidanceReportBoldFontPointSize, guidanceReportTextFontPointSize,
+        guidanceReportOuterLineWidth, guidanceReportLineWidth, guidanceReportGridLineWidth,
+        guidanceReportTitleColor, guidanceReportInfoColor, guidanceReportBoldTextColor, guidanceReportTextColor,
+        guidanceReportOuterLineColor, guidanceReportLineColor, guidanceReportGridLineColor};
+    GuidanceReportPrint::render(printer, input, style);
 }
-
 
 // 時間割全体の講師列数を返す
 int MainWindow::totalScheduleTeacherColumns() const
@@ -3442,55 +1919,9 @@ void MainWindow::drawSchedulePrintText(
     int alignment,
     bool bold) const
 {
-    const QFont previousFont = painter->font();
-    QFont currentFont = previousFont;
-    currentFont.setBold(bold);
-
-    int pointSize =
-        bold
-            ? schedulePrintHeaderFontPointSize
-            : schedulePrintFontPointSize;
-
-    const bool autoShrinkText = schedulePrintAutoShrinkText != 0;
-
-    while (true)
-    {
-        currentFont.setPointSize(pointSize);
-
-        if (!autoShrinkText)
-        {
-            break;
-        }
-
-        QFontMetrics metrics(currentFont);
-        const QRect textRect = metrics.boundingRect(
-            rect.toRect(),
-            alignment | Qt::TextWordWrap,
-            text);
-
-        if (textRect.width() <= rect.width() &&
-            textRect.height() <= rect.height())
-        {
-            break;
-        }
-
-        --pointSize;
-
-        if (pointSize < 5)
-        {
-            break;
-        }
-    }
-
-    painter->setFont(currentFont);
-    const QPen previousPen = painter->pen();
-    painter->setPen(QPen(schedulePrintColor(scheduleTextColor)));
-    painter->drawText(
-        rect,
-        alignment | Qt::TextWordWrap,
-        text);
-    painter->setPen(previousPen);
-    painter->setFont(previousFont);
+    const PrintText::Style style{schedulePrintFontPointSize, schedulePrintHeaderFontPointSize,
+        schedulePrintAutoShrinkText != 0, schedulePrintColor(scheduleTextColor)};
+    PrintText::draw(painter, style, rect, text, alignment, bold);
 }
 
 // 時間割印刷セルの背景色を状態に応じて塗る
@@ -3784,146 +2215,4 @@ void MainWindow::drawSchedulePrintBody(
             }
         }
     }
-}
-
-// Qtのプレビューから実際のPDFファイルへの保存が選ばれたときだけ、安全な保存処理を通す。
-void MainWindow::execPrintPreview(QPrintPreviewDialog &preview, const std::function<void(QPrinter *)> &render)
-{
-    QString savedPath;
-    const auto connection = connect(&preview, &QPrintPreviewDialog::paintRequested, this, [&](QPrinter *printer)
-    {
-        const QString path = printer->outputFileName();
-        if (printer->outputFormat() != QPrinter::PdfFormat || path.isEmpty())
-        {
-            render(printer);
-            return;
-        }
-
-        if (renderPdfToFile(printer, path, [&](QPrinter *target)
-        {
-            render(target);
-            return true; // 描画結果は一時PDFとプリンターの状態から検証する。
-        }))
-            savedPath = path;
-    });
-    const int result = preview.exec();
-    disconnect(connection);
-    if (result == QDialog::Accepted && !savedPath.isEmpty())
-        showPdfOutputLocation({savedPath}, "PDFを保存しました", PdfOutputSettings::OpenAfterExport);
-}
-
-// 保存先と同じフォルダーに描画し、完成した一時PDFを検証してから保存する。
-bool MainWindow::renderPdfToFile(QPrinter *printer, const QString &filePath, const std::function<bool(QPrinter *)> &render)
-{
-    QTemporaryFile staged(QFileInfo(filePath).absolutePath() + "/.timetable-pdf-XXXXXX.pdf");
-    if (!staged.open())
-    {
-        QMessageBox::warning(this, "PDF出力エラー", "出力先に一時ファイルを作成できません。元のPDFは変更していません。");
-        return false;
-    }
-    staged.close();
-    const QString originalPath = printer->outputFileName();
-    printer->setOutputFileName(staged.fileName());
-    const bool saved = render(printer) && finishPdfExport(staged.fileName(), filePath, printer);
-    printer->setOutputFileName(originalPath);
-    return saved;
-}
-
-// 正常に保存したパスから表示先を求める。表示の結果はPDFの保存結果に影響しない。
-bool MainWindow::showPdfOutputLocation(const QStringList &savedPaths, const QString &message, const char *settingKey)
-{
-    if (savedPaths.isEmpty() || !PdfOutputSettings::openAfterSave(localSettings, settingKey))
-        return false;
-
-    const QFileInfo first(savedPaths.constFirst());
-    const bool selectFile = savedPaths.size() == 1;
-    const QString location = selectFile ? first.absoluteFilePath() : first.absolutePath();
-    statusBar()->showMessage(message, 5000);
-    openInFileExplorer(location, selectFile,
-        message + "が、保存先を開けませんでした。\n" + QDir::toNativeSeparators(location));
-    return true;
-}
-
-// 出力したPDFを検証し、既存PDFの退避後に置き換える。
-bool MainWindow::finishPdfExport(const QString &temporaryPath, const QString &filePath, QPrinter *printer)
-{
-    QPdfDocument document;
-    if (printer->printerState() == QPrinter::Error || printer->printerState() == QPrinter::Aborted ||
-        document.load(temporaryPath) != QPdfDocument::Error::None || document.pageCount() <= 0)
-    {
-        QMessageBox::warning(this, "PDF出力エラー", "有効なPDFを生成できませんでした。元のファイルは変更していません。");
-        return false;
-    }
-    document.close();
-    QFile output(temporaryPath);
-    if (!output.open(QIODevice::ReadOnly))
-    {
-        QMessageBox::warning(this, "PDF出力エラー", "生成したPDFを読み込めませんでした。元ファイルは変更していません。");
-        return false;
-    }
-    const QByteArray bytes = output.readAll();
-    if (output.error() != QFileDevice::NoError || bytes.isEmpty())
-    {
-        QMessageBox::warning(this, "PDF出力エラー", "生成したPDFを最後まで読み込めませんでした。元ファイルは変更していません。");
-        return false;
-    }
-    QString error;
-    QFile original(filePath);
-    if (original.exists())
-    {
-        if (!original.open(QIODevice::ReadOnly))
-        {
-            QMessageBox::warning(this, "PDF出力エラー", "既存PDFを退避できません: " + filePath);
-            return false;
-        }
-        const QByteArray previous = original.readAll();
-        if (original.error() != QFileDevice::NoError || !safeStorage.snapshot(filePath, previous, &error))
-        {
-            QMessageBox::warning(this, "PDF出力エラー", "既存PDFの退避に失敗しました。\n" + error);
-            return false;
-        }
-        original.close();
-    }
-    if (!DataIntegrity::atomicWrite(filePath, bytes, &error))
-    {
-        QMessageBox::warning(this, "PDF出力エラー", error);
-        return false;
-    }
-    return true;
-}
-
-// 破損週や未完成授業を無視して給与明細を作らない。
-bool MainWindow::validateSalarySources(const QString &teacherName, const QDate &month) const
-{
-    const QDate first(month.year(), month.month(), 1);
-    const QDate last(month.year(), month.month(), month.daysInMonth());
-    if (!first.isValid()) return false;
-    for (QDate week = mondayOf(first); week <= last; week = week.addDays(7))
-    {
-        QVector<QVector<TeacherColumn>> loaded;
-        QDate loadedMonday;
-        QStringList loadedDays = days;
-        QStringList loadedPeriods = periods;
-        if (week == scheduleMonday)
-        {
-            loaded = schedule;
-            loadedMonday = scheduleMonday;
-        }
-        else if (!loadScheduleDataFromFile(week, &loadedMonday, &loaded, &loadedDays, &loadedPeriods))
-        {
-            if (!QFile::exists(scheduleFilePath(week))) continue;
-            QMessageBox::warning(const_cast<MainWindow *>(this), "給与集計を中止しました",
-                "読み込めない週があるため集計できません。\n" + scheduleFilePath(week));
-            return false;
-        }
-        for (const LessonRecord &entry : scheduleEntriesFor(loadedMonday, loaded, loadedDays, loadedPeriods))
-            if (entry.teacherName == teacherName && entry.date >= first && entry.date <= last &&
-                lessonDataIsIncomplete(entry.studentName, entry.subject))
-            {
-                QMessageBox::warning(const_cast<MainWindow *>(this), "給与集計を中止しました",
-                    entry.date.toString("yyyy-MM-dd") + " " + entry.period + " に生徒名・教科が未入力の授業があります。");
-                return false;
-            }
-    }
-    return true;
 }

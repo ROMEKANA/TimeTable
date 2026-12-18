@@ -43,6 +43,16 @@ set(TIMETABLE_WINDOW_SOURCES
     src/student/studentSchedule.h
     src/teacher/teacherTab.cpp
     src/export/exportTab.cpp
+    src/export/printOutput.cpp
+    src/export/printText.cpp
+    src/export/printText.h
+    src/export/teacherDailyReportPrint.cpp
+    src/export/teacherDailyReportPrint.h
+    src/export/guidanceReportPrint.cpp
+    src/export/guidanceReportPrint.h
+    src/export/salaryStatementTab.cpp
+    src/export/salaryStatementPrint.cpp
+    src/export/salaryStatementPrint.h
     src/export/salaryCalculation.cpp
     src/export/salaryCalculation.h
     src/export/guidanceReportPdfTab.cpp
@@ -197,17 +207,18 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME edit-mode COMMAND LessonMemoTests --edit-mode)
     add_test(NAME student-schedule-sending COMMAND LessonMemoTests --student-schedule-sending)
     add_test(NAME salary COMMAND LessonMemoTests --salary)
+    add_test(NAME report-output COMMAND LessonMemoTests --report-output)
     add_test(NAME student-list-print COMMAND LessonMemoTests --student-list-print)
     add_test(NAME pdf-export COMMAND LessonMemoTests --pdf-export)
     add_test(NAME local-data COMMAND LessonMemoTests --local-data)
     add_test(NAME manual COMMAND LessonMemoTests --manual)
     add_test(NAME shared-session COMMAND LessonMemoTests --shared-session)
-    set_tests_properties(lesson-memo tab-navigation settings edit-mode student-schedule-sending salary student-list-print pdf-export local-data shared-session manual
+    set_tests_properties(lesson-memo tab-navigation settings edit-mode student-schedule-sending salary report-output student-list-print pdf-export local-data shared-session manual
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
         # Windowsのoffscreenプラグインへシステムフォントの場所を渡す。
-        set_property(TEST salary student-list-print pdf-export manual APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+        set_property(TEST salary report-output student-list-print pdf-export manual APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
         add_test(NAME updater-safety COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updaterSafetyTests.ps1")
         add_test(NAME production-deploy COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/productionDeployTests.ps1")
     endif()
