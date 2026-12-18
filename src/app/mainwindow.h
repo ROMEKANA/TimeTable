@@ -10,6 +10,8 @@
 
 #include <QDate>
 #include <QMainWindow>
+#include <QPointer>
+#include <optional>
 #include <QObject>
 #include <QPersistentModelIndex>
 #include <QString>
@@ -164,6 +166,10 @@ signals:
     void closeCancelled(); // 保存確認などでウィンドウを閉じられなかったことを通知する
 
 private:
+    friend struct EditModeTest;
+
+    enum class EditorSaveResult { Unchanged, Saved, InvalidInput, Error };
+
     Ui::MainWindow *ui;
     LocalData localData;
     QJsonObject localSettings;
@@ -326,10 +332,19 @@ private:
     int loadedStudentIndex = -1;
     QString loadedStudentGrade;
     StudentData loadedStudent{};
+    bool heldStudentInput = false;
+    bool switchingHeldStudent = false;
+    std::optional<QString> heldStudentSubjects;
+    std::optional<QString> heldStudentMemo;
     int loadedTeacherListRow = -1;
     TeacherData loadedTeacher{};
+    bool heldTeacherInput = false;
+    bool switchingHeldTeacher = false;
     bool isLoadingCell = false;
     bool scheduleEditorDirty = false;
+    bool heldScheduleInput = false;
+    bool invalidatedScheduleDraft = false;
+    bool switchingScheduleCell = false;
     struct LessonMemoTarget
     {
         QString grade;
@@ -340,8 +355,14 @@ private:
     QString displayedLessonMemo; // 表示直後の入力欄の文字列
     bool savingLessonMemo = false;
     bool scheduleEditLocked = true;
+    bool changingEditMode = false;
+    QTimer *editIdleTimer = nullptr;
+    qint64 editIdleLastActivity = 0;
+    QPointer<QObject> editIdleImeEditor;
+    Qt::MouseButtons editIdlePressedButtons = Qt::NoButton;
 
     QDate scheduleMonday;
+    QString scheduleBaseline; // 読み込んだ週または最後に保存した週の、画面と同じ形式の内容
     StudentSchedule::SentStudents sentStudents;
     qsizetype pendingSentStudentCutDepth = 0; // 送信済み授業を講師間で移動するときの切り取り履歴位置。
     QString activeSchedulePath;
@@ -362,15 +383,21 @@ private:
 
     void setupScheduleTab(); // schedule tabの初期表示とデータ読み込みを行う
     void scheduleTabConnects(); // schedule tabのボタンや選択変更を接続する
+    void setupEditIdle();
+    void resetEditIdleTimer();
+    void trackEditIdleEvent(QObject *object, QEvent *event);
+    void checkEditIdle(qint64 now);
     void toggleScheduleEditMode(); // 閲覧モードと編集モードを切り替える
+    bool enterViewMode(); // 手動と自動で同じ保存処理を通って閲覧モードへ切り替える
     void requestEditMode(); // 設定された確認または認証を経て編集モードへ切り替える
+    bool confirmDiscardHeldInput(const QString &operation);
     void updateScheduleEditModeUi(); // 編集ロック状態を時間割タブの表示へ反映する
     void updateScheduleCellActions(); // 選択状態に合わせてセル編集欄と操作の有効状態を更新する
     bool ensureEditMode(const QString &operationName); // 閲覧モードなら案内し、切り替え後も元の操作を止める
     bool ensureScheduleEditable(const QString &operationName); // 編集モードと時間割の読み込み状態を確認する
     void saveScheduleFromUi(); // 編集モードを確認して時間割を保存する
 
-    void renderTable(); // 時間割テーブル全体を再描画する
+    void renderTable(bool preserveSelection = false); // 時間割テーブル全体を再描画する
 
     void addTeacherColumn(); // 選択中の曜日に講師列を追加する
     void removeTeacherColumn(); // 選択中の講師列を削除する
@@ -381,6 +408,9 @@ private:
     void loadCell(int row, int column); // 選択セルの内容を編集欄へ読み込む
     void updateSameStudentHighlight(); // 選択中の生徒の授業セルを再計算する
     bool updateCell(); // 共通メモを保存し、残りの編集内容を選択セルへ反映する
+    LessonData scheduleLessonFromEditor() const;
+    const LessonData &selectedScheduleLesson() const; // 有効なセルを選択している場合だけ参照する
+    EditorSaveResult applyScheduleEditor(bool validateInput = false);
     void refreshLessonMemo(); // 現在の学年・生徒・教科に合わせて授業メモ欄を更新する
     bool saveLessonMemo(); // 切り替え前の対象に入力中の授業メモを保存する
     void renderCell(int row, int column); // 指定セルの表示文字と背景色を更新する
@@ -398,6 +428,7 @@ private:
     void updateTeacherComboBox(QComboBox *comboBox); // 講師候補のコンボボックスを更新する
 
     bool saveScheduleToFile(); // 現在の時間割を週別ファイルへ保存する
+    bool writeScheduleToFile(); // セルの入力欄を変更せず、現在の時間割を保存する
     void loadScheduleButton(); // 読み込みボタンから指定週の時間割を読み込む
 
     void showLastWeek(); // 表示週を前週へ切り替える
@@ -482,6 +513,7 @@ private:
     void sortStudentList(QVector<GradeStudents> &students) const; // 設定の学年順と氏名順に揃える
     void populateStudentList(QStandardItemModel &model) const; // 共通の学年順と氏名で生徒一覧を作る
     void loadStudent(int index); // 生徒一覧の指定行を編集欄へ読み込む
+    void restoreStudentSelection();
     void renderStudentEntry(); // 選択中の生徒を編集欄へ再表示する
     void clearStudentEntry(); // 生徒編集欄を空に戻す
     void updateStudentEditorUi(); // モードと編集対象に合わせて入力欄と保存ボタンを更新する
@@ -489,8 +521,10 @@ private:
     void removeStudent(); // 選択中の生徒を削除する
     StudentData studentFromEditor() const; // 生徒編集欄の内容をデータへ変換する
     bool studentEditorHasChanges() const; // 選択中の生徒を読み込んだ時点から編集欄が変わったか確認する
-    bool confirmStudentEditorChanges(); // 未反映の生徒編集を保存・破棄・キャンセルするか確認する
-    bool saveStudentFromEditor(); // 生徒編集欄の内容を追加または更新する
+    bool confirmStudentEditorChanges(bool includeHeldInput = true);
+    void holdStudentInput();
+    bool resumeStudentInput();
+    EditorSaveResult saveStudentFromEditor(bool forViewMode = false);
     void saveStudent(); // 生徒編集欄の内容を追加または更新する
     void loadStudent(); // 生徒データファイルを読み込む
     bool saveStudentsToFile(const QVector<GradeStudents> &allStudents); // 生徒データをファイルへ保存する
@@ -510,14 +544,15 @@ private:
     void setupTeacherTab(); // teacher tabの初期表示と接続を行う
     void renderTeacherList(); // 講師一覧を再描画する
     void loadTeacher(int index); // 講師一覧の指定行を編集欄へ読み込む
+    void restoreTeacherSelection();
     void renderTeacherEntry(); // 選択中の講師を編集欄へ再表示する
     void clearTeacherEntry(); // 講師編集欄を初期値へ戻す
     void updateTeacherEditorUi(); // モードに合わせて講師編集欄の有効状態と金額表示を更新する
     void removeTeacher(); // 選択中の講師を削除する
     TeacherData teacherFromEditor() const; // 講師編集欄の内容をデータへ変換する
     bool teacherEditorHasChanges() const; // 講師を読み込んだ時点から編集欄が変わったか確認する
-    bool confirmTeacherEditorChanges(); // 未反映の講師編集を保存・破棄・キャンセルするか確認する
-    bool saveTeacherFromEditorForRow(int row);
+    bool confirmTeacherEditorChanges(bool includeHeldInput = true);
+    EditorSaveResult saveTeacherFromEditorForRow(int row, bool forViewMode = false);
     void saveTeacher(); // 講師編集欄の内容を追加または更新する
     void loadTeacher(); // 講師データファイルを読み込む
     bool saveTeachersToFile(); // 講師データをファイルへ保存する

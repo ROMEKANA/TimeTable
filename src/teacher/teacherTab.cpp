@@ -1,7 +1,9 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 
+#include <QApplication>
 #include <QFile>
+#include <QItemSelectionModel>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,11 +13,15 @@
 #include <QMessageBox>
 #include <QModelIndex>
 #include <QPushButton>
+#include <QScopedValueRollback>
+#include <QScrollBar>
+#include <QSignalBlocker>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QStatusBar>
 #include <QSpinBox>
 #include <QTextEdit>
+#include <QTimer>
 
 namespace
 {
@@ -88,10 +94,6 @@ void MainWindow::setupTeacherTab()
 {
 	ui->teacherListView->setModel(new QStandardItemModel(ui->teacherListView));
 	ui->teacherListView->setEditTriggers(QAbstractItemView::NoEditTriggers);
-	ui->teacherListView->installEventFilter(this);
-	ui->teacherListView->viewport()->installEventFilter(this);
-	ui->teacherMemoTextEdit->installEventFilter(this);
-	ui->teacherMemoTextEdit->viewport()->installEventFilter(this);
 
 	connect(ui->teacherApplyButton, &QPushButton::clicked, this, &MainWindow::saveTeacher);
 	connect(ui->teacherDeleteButton, &QPushButton::clicked, this, &MainWindow::removeTeacher);
@@ -102,6 +104,18 @@ void MainWindow::setupTeacherTab()
 		&MainWindow::copySelectedTeacherScheduleToClipboard);
 	connect(ui->teacherListView, &QListView::clicked, this, [this](const QModelIndex &index)
 			{ loadTeacher(index.row()); });
+	connect(ui->teacherListView->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]()
+	{
+		if (!heldTeacherInput) return;
+		// キーボード選択や選択解除では clicked が発生しない。
+		QTimer::singleShot(0, this, [this]()
+		{
+			if (!heldTeacherInput || QApplication::activeModalWidget()) return;
+			const auto selected = ui->teacherListView->selectionModel()->selectedIndexes();
+			if (selected.isEmpty() && loadedTeacherListRow < 0) return;
+			loadTeacher(selected.isEmpty() ? -1 : selected.first().row());
+		});
+	});
 
 	loadTeacher();
 	renderTeacherList();
@@ -130,9 +144,16 @@ void MainWindow::renderTeacherList()
 // 一覧で指定された講師を編集欄へ読み込む
 void MainWindow::loadTeacher(int row)
 {
+	if (switchingHeldTeacher) return;
+	const QScopedValueRollback<bool> switching(switchingHeldTeacher, heldTeacherInput);
 	auto *model = qobject_cast<QStandardItemModel *>(ui->teacherListView->model());
 	if (model == nullptr || row < 0 || row >= model->rowCount())
 	{
+		if (heldTeacherInput && !confirmTeacherEditorChanges())
+		{
+			restoreTeacherSelection();
+			return;
+		}
 		clearTeacherEntry();
 		return;
 	}
@@ -151,24 +172,13 @@ void MainWindow::loadTeacher(int row)
 		return;
 	}
 
-	const int previousRow = loadedTeacherListRow;
-
 	if (!confirmTeacherEditorChanges())
 	{
-		if (previousRow >= 0 && previousRow < model->rowCount())
-		{
-			ui->teacherListView->setCurrentIndex(
-				model->index(previousRow, 0));
-		}
-		else
-		{
-			ui->teacherListView->clearSelection();
-			ui->teacherListView->setCurrentIndex(QModelIndex());
-		}
-
+		restoreTeacherSelection();
 		return;
 	}
 
+	heldTeacherInput = false;
 	model =
 		qobject_cast<QStandardItemModel *>(ui->teacherListView->model());
 
@@ -216,6 +226,18 @@ void MainWindow::loadTeacher(int row)
 	loadedTeacher = teacherFromEditor();
 }
 
+void MainWindow::restoreTeacherSelection()
+{
+	auto *view = ui->teacherListView;
+	const QSignalBlocker selectionSignals(view->selectionModel());
+	const QModelIndex index = view->model()->index(loadedTeacherListRow, 0);
+	if (index.isValid())
+		view->selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect);
+	else
+		view->selectionModel()->clear();
+	view->viewport()->update();
+}
+
 // 選択中の講師を編集欄へ再表示する
 void MainWindow::renderTeacherEntry()
 {
@@ -225,6 +247,7 @@ void MainWindow::renderTeacherEntry()
 // 講師の選択と編集欄を新規入力状態へ戻す
 void MainWindow::clearTeacherEntry()
 {
+	heldTeacherInput = false;
 	loadedTeacherListRow = -1;
 	ui->teacherListView->clearSelection();
 	ui->teacherListView->setCurrentIndex(QModelIndex());
@@ -276,8 +299,11 @@ bool MainWindow::teacherEditorHasChanges() const
 }
 
 // 講師編集欄の変更を反映するか確認する
-bool MainWindow::confirmTeacherEditorChanges()
+bool MainWindow::confirmTeacherEditorChanges(bool includeHeldInput)
 {
+	if (heldTeacherInput)
+		return !includeHeldInput || confirmDiscardHeldInput("選択を切り替え");
+
 	if (!teacherEditorHasChanges())
 	{
 		return true;
@@ -297,7 +323,8 @@ bool MainWindow::confirmTeacherEditorChanges()
 
 	if (answer == QMessageBox::Yes)
 	{
-		return saveTeacherFromEditorForRow(loadedTeacherListRow);
+		const auto result = saveTeacherFromEditorForRow(loadedTeacherListRow);
+		return result == EditorSaveResult::Saved || result == EditorSaveResult::Unchanged;
 	}
 
 	ui->teacherNameInput->setText(loadedTeacher.name);
@@ -359,17 +386,23 @@ void MainWindow::removeTeacher()
 }
 
 // 講師編集欄の内容を指定行へ反映または新規追加する
-bool MainWindow::saveTeacherFromEditorForRow(int row)
+MainWindow::EditorSaveResult MainWindow::saveTeacherFromEditorForRow(int row, bool forViewMode)
 {
+	if (forViewMode && !teacherEditorHasChanges()) return EditorSaveResult::Unchanged;
 	if (!ensureEditMode(row < 0 ? "講師の追加" : "講師情報の変更"))
-		return false;
+		return EditorSaveResult::Error;
+
+	const auto invalidInput = [this, forViewMode](const QString &message)
+	{
+		if (!forViewMode) QMessageBox::warning(this, "入力エラー", message);
+		return EditorSaveResult::InvalidInput;
+	};
 
 	const QString name = ui->teacherNameInput->text().trimmed();
 
 	if (name.isEmpty())
 	{
-		QMessageBox::warning(this, "入力エラー", "講師名を入力してください。");
-		return false;
+		return invalidInput("講師名を入力してください。");
 	}
 
 	TeacherData teacher = teacherFromEditor();
@@ -388,8 +421,7 @@ bool MainWindow::saveTeacherFromEditorForRow(int row)
     for (int i = 0; i < teachers.size(); ++i)
         if (i != updatedIndex && teachers[i].name == name)
         {
-            QMessageBox::warning(this, "入力エラー", "同名の講師が登録されています。区別できる名前を指定してください。");
-            return false;
+            return invalidInput("同名の講師が登録されています。区別できる名前を指定してください。");
         }
     const auto previousTeachers = teachers;
 
@@ -412,15 +444,20 @@ bool MainWindow::saveTeacherFromEditorForRow(int row)
 	if (!saveTeachersToFile())
 	{
 		teachers = previousTeachers;
-		QMessageBox::warning(this, "保存エラー", "講師データを保存できませんでした。");
-		return false;
+		return EditorSaveResult::Error;
 	}
 
+	const int scroll = ui->teacherListView->verticalScrollBar()->value();
 	renderTeacherList();
 	clearTeacherEntry();
+	if (forViewMode)
+	{
+		loadTeacher(isUpdate ? updatedIndex : teachers.size() - 1);
+		ui->teacherListView->verticalScrollBar()->setValue(scroll);
+	}
 	updateTeacherComboBox(ui->teacherComboBox);
 	statusBar()->showMessage(isUpdate ? "講師データを変更しました" : "講師を追加しました", 2000);
-	return true;
+	return EditorSaveResult::Saved;
 }
 
 // 講師編集欄の内容を保存する

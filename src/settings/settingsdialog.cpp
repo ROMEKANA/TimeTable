@@ -1,4 +1,5 @@
 #include "settingsdialog.h"
+#include "editidle.h"
 #include "studentListPrint.h"
 #include "studentSchedule.h"
 #include "editpassword.h"
@@ -74,6 +75,13 @@ SettingsDialog::SettingsDialog(
     ui->setupUi(this);
     ui->scheduleStructureGroupBox->setEnabled(scheduleStructureEditable);
     ui->scheduleStructureNoticeLabel->setVisible(!scheduleStructureEditable);
+
+    for (const int minutes : EditIdle::AllowedMinutes)
+        ui->scheduleEditAutoLockMinutesComboBox->addItem(QString("%1分").arg(minutes), minutes);
+    connect(ui->scheduleEditAutoLockCheckBox, &QCheckBox::toggled,
+        ui->scheduleEditAutoLockMinutesComboBox, &QWidget::setEnabled);
+    connect(ui->scheduleEditAutoLockCheckBox, &QCheckBox::toggled,
+        ui->scheduleEditAutoLockMinutesLabel, &QWidget::setEnabled);
 
     setupStudentListPrintFields();
     loadSettings();
@@ -342,6 +350,12 @@ void SettingsDialog::loadSettings()
     pendingEditPassword = EditPassword::normalizeStoredValue(intValue("scheduleEditPassword", 0));
     ui->scheduleEditUnlockMethodComboBox->setCurrentIndex(acceptedUnlockMethod);
     ui->scheduleEditLockedOnStartupCheckBox->setChecked(intValue("scheduleEditLockedOnStartup", 1) != 0);
+    const bool autoLockEnabled = EditIdle::enabled(sourceSettings);
+    ui->scheduleEditAutoLockCheckBox->setChecked(autoLockEnabled);
+    ui->scheduleEditAutoLockMinutesLabel->setEnabled(autoLockEnabled);
+    ui->scheduleEditAutoLockMinutesComboBox->setEnabled(autoLockEnabled);
+    ui->scheduleEditAutoLockMinutesComboBox->setCurrentIndex(
+        ui->scheduleEditAutoLockMinutesComboBox->findData(EditIdle::minutes(sourceSettings)));
     ui->scheduleEditConfirmOnHistoryClearCheckBox->setChecked(intValue("scheduleEditConfirmOnHistoryClear", 1) != 0);
 
     ui->schedulePrintDarknessPercentSpinBox->setValue(intValue("schedulePrintDarknessPercent", 115));
@@ -451,6 +465,8 @@ void SettingsDialog::collectSettings()
     resultSettings["scheduleEditConfirmOnUnlock"] = acceptedUnlockMethod;
     resultSettings["scheduleEditPassword"] = pendingEditPassword;
     resultSettings["scheduleEditLockedOnStartup"] = ui->scheduleEditLockedOnStartupCheckBox->isChecked() ? 1 : 0;
+    resultSettings[EditIdle::EnabledKey] = ui->scheduleEditAutoLockCheckBox->isChecked();
+    resultSettings[EditIdle::MinutesKey] = ui->scheduleEditAutoLockMinutesComboBox->currentData().toInt();
     resultSettings["scheduleEditConfirmOnHistoryClear"] = ui->scheduleEditConfirmOnHistoryClearCheckBox->isChecked() ? 1 : 0;
 
     resultSettings["schedulePrintDarknessPercent"] = ui->schedulePrintDarknessPercentSpinBox->value();

@@ -242,11 +242,9 @@ void MainWindow::openLocalDataDirectory()
 
 void MainWindow::setupMainTabDiagnostics()
 {
-    ui->mainTabWidget->tabBar()->installEventFilter(this);
     tabDiagnosticsEnabled = QCoreApplication::arguments().contains("--diagnose-tabs");
     if (!tabDiagnosticsEnabled) return;
 
-    ui->mainTabWidget->installEventFilter(this);
     previousMainTab = ui->mainTabWidget->currentWidget()->objectName();
     logTabEvent(QString("start version=%1 qt=%2 tab=%3")
         .arg(QCoreApplication::applicationVersion(), qVersion(), previousMainTab));

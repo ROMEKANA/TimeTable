@@ -209,6 +209,8 @@ bool MainWindow::confirmSaveScheduleChanges(const QString &operationName)
 {
     if (!updateCell()) return false;
 
+    if (heldScheduleInput && scheduleToJson() == scheduleBaseline) return true;
+
     if (scheduleMatchesSavedFile())
     {
         return true;

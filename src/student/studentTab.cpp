@@ -16,6 +16,9 @@
 #include <QMessageBox>
 #include <QModelIndex>
 #include <QPushButton>
+#include <QScopedValueRollback>
+#include <QScrollBar>
+#include <QSignalBlocker>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QStatusBar>
@@ -429,10 +432,6 @@ void MainWindow::setupStudentTab()
 	ui->studentListView->setModel(
 		new QStandardItemModel(ui->studentListView));
 	ui->studentListView->setEditTriggers(QAbstractItemView::NoEditTriggers);
-	ui->studentListView->installEventFilter(this);
-	ui->studentListView->viewport()->installEventFilter(this);
-	ui->studentMemoTextEdit->installEventFilter(this);
-	ui->studentMemoTextEdit->viewport()->installEventFilter(this);
 
 	connect(
 		ui->studentApplyButton,
@@ -475,6 +474,18 @@ void MainWindow::setupStudentTab()
 
 	connect(ui->studentListView->selectionModel(), &QItemSelectionModel::currentChanged,
 		studentDeselectTimer, &QTimer::stop);
+	connect(ui->studentListView->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]()
+	{
+		if (!heldStudentInput) return;
+		// クリックで処理されないキーボード選択や空白での解除も、保持中は確認する。
+		QTimer::singleShot(0, this, [this]()
+		{
+			if (!heldStudentInput || QApplication::activeModalWidget()) return;
+			const auto selected = ui->studentListView->selectionModel()->selectedIndexes();
+			if (selected.isEmpty() && loadedStudentIndex < 0) return;
+			loadStudent(selected.isEmpty() ? -1 : selected.first().row());
+		});
+	});
 	connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *)
 	{
 		if (!ui->studentListView->hasFocus())
@@ -563,6 +574,8 @@ void MainWindow::populateStudentList(QStandardItemModel &model) const
 // 一覧で指定された生徒を編集欄へ読み込む
 void MainWindow::loadStudent(int index)
 {
+	if (switchingHeldStudent) return;
+	const QScopedValueRollback<bool> switching(switchingHeldStudent, heldStudentInput);
 	studentDeselectTimer->stop();
 
 	auto *model =
@@ -570,6 +583,11 @@ void MainWindow::loadStudent(int index)
 
 	if (model == nullptr || index < 0 || index >= model->rowCount())
 	{
+		if (heldStudentInput && !confirmStudentEditorChanges())
+		{
+			restoreStudentSelection();
+			return;
+		}
 		clearStudentEntry();
 		return;
 	}
@@ -602,30 +620,13 @@ void MainWindow::loadStudent(int index)
 
 	if (!confirmStudentEditorChanges())
 	{
-		bool restoredSelection = false;
-
-		for (int row = 0; row < model->rowCount(); ++row)
-		{
-			const QModelIndex rowIndex = model->index(row, 0);
-
-			if (rowIndex.data(Qt::UserRole).toInt() == loadedStudentGradeIndex &&
-				rowIndex.data(Qt::UserRole + 1).toInt() == loadedStudentIndex)
-			{
-				ui->studentListView->setCurrentIndex(rowIndex);
-				restoredSelection = true;
-				break;
-			}
-		}
-
-		if (!restoredSelection)
-		{
-			ui->studentListView->clearSelection();
-			ui->studentListView->setCurrentIndex(QModelIndex());
-		}
-
+		restoreStudentSelection();
 		return;
 	}
 
+	heldStudentInput = false;
+	heldStudentSubjects.reset();
+	heldStudentMemo.reset();
 	model = qobject_cast<QStandardItemModel *>(ui->studentListView->model());
 
 	if (model == nullptr)
@@ -697,6 +698,25 @@ void MainWindow::loadStudent(int index)
 	updateStudentEditorUi();
 }
 
+void MainWindow::restoreStudentSelection()
+{
+	auto *view = ui->studentListView;
+	const QSignalBlocker selectionSignals(view->selectionModel());
+	for (int row = 0; row < view->model()->rowCount(); ++row)
+	{
+		const QModelIndex index = view->model()->index(row, 0);
+		if (index.data(Qt::UserRole).toInt() == loadedStudentGradeIndex &&
+			index.data(Qt::UserRole + 1).toInt() == loadedStudentIndex)
+		{
+			view->selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect);
+			view->viewport()->update();
+			return;
+		}
+	}
+	view->selectionModel()->clear();
+	view->viewport()->update();
+}
+
 // 選択中の生徒を編集欄へ再表示する
 void MainWindow::renderStudentEntry()
 {
@@ -707,6 +727,9 @@ void MainWindow::renderStudentEntry()
 void MainWindow::clearStudentEntry()
 {
 	studentDeselectTimer->stop();
+	heldStudentInput = false;
+	heldStudentSubjects.reset();
+	heldStudentMemo.reset();
 	loadedStudentGradeIndex = -1;
 	loadedStudentIndex = -1;
 	ui->studentListView->clearSelection();
@@ -753,10 +776,13 @@ void MainWindow::restoreStudentEditor()
 		clearStudentEntry();
 		return;
 	}
-	ui->studentNameInput->setText(loadedStudent.Name);
-	ui->studentGradeComboBox->setCurrentText(loadedStudentGrade);
-	ui->studenGenderComboBox->setCurrentIndex(loadedStudent.gender);
-	ui->studentSchoolComboBox->setCurrentText(loadedStudent.school);
+	if (!heldStudentInput)
+	{
+		ui->studentNameInput->setText(loadedStudent.Name);
+		ui->studentGradeComboBox->setCurrentText(loadedStudentGrade);
+		ui->studenGenderComboBox->setCurrentIndex(loadedStudent.gender);
+		ui->studentSchoolComboBox->setCurrentText(loadedStudent.school);
+	}
 	ui->studentSubjectsTextEdit->setPlainText(studentSubjectsToText(loadedStudent.subjects, {}));
 	ui->studentMemoTextEdit->setPlainText(loadedStudent.memo);
 }
@@ -848,13 +874,22 @@ StudentData MainWindow::studentFromEditor() const
 // 生徒編集欄に未反映の変更があるか確認する
 bool MainWindow::studentEditorHasChanges() const
 {
+	if (heldStudentInput)
+	{
+		if (loadedStudentGradeIndex < 0 || loadedStudentIndex < 0) return false;
+		const auto editor = studentFromEditor();
+		return editor.memo != loadedStudent.memo || !studentSubjectsEqual(editor.subjects, loadedStudent.subjects);
+	}
 	return loadedStudentGrade != ui->studentGradeComboBox->currentText() ||
 		!studentDataEqual(loadedStudent, studentFromEditor());
 }
 
 // 生徒編集欄の変更を反映するか確認する
-bool MainWindow::confirmStudentEditorChanges()
+bool MainWindow::confirmStudentEditorChanges(bool includeHeldInput)
 {
+	if (heldStudentInput && includeHeldInput && !confirmDiscardHeldInput("選択を切り替え"))
+		return false;
+
 	if (!studentEditorHasChanges())
 	{
 		return true;
@@ -874,19 +909,60 @@ bool MainWindow::confirmStudentEditorChanges()
 
 	if (answer == QMessageBox::Yes)
 	{
-		return saveStudentFromEditor();
+		const auto result = saveStudentFromEditor();
+		return result == EditorSaveResult::Saved || result == EditorSaveResult::Unchanged;
 	}
 
 	restoreStudentEditor();
 	return true;
 }
 
+// 閲覧中も編集できる欄は、登録済みの生徒の内容から編集を始める。
+void MainWindow::holdStudentInput()
+{
+	heldStudentInput = true;
+	if (loadedStudentGradeIndex < 0 || loadedStudentIndex < 0) return;
+
+	const QString registeredSubjects = studentSubjectsToText(loadedStudent.subjects, {});
+	const QString inputSubjects = ui->studentSubjectsTextEdit->toPlainText();
+	const QString inputMemo = ui->studentMemoTextEdit->toPlainText();
+	if (inputSubjects != registeredSubjects)
+	{
+		heldStudentSubjects = inputSubjects;
+		ui->studentSubjectsTextEdit->setPlainText(registeredSubjects);
+	}
+	if (inputMemo != loadedStudent.memo)
+	{
+		heldStudentMemo = inputMemo;
+		ui->studentMemoTextEdit->setPlainText(loadedStudent.memo);
+	}
+}
+
+// 同じ欄に新しい閲覧中の入力があれば、上書きする前に既存の反映確認を行う。
+bool MainWindow::resumeStudentInput()
+{
+	if (!heldStudentInput) return true;
+	const bool overlappingInput =
+		(heldStudentSubjects && !studentSubjectsEqual(studentFromEditor().subjects, loadedStudent.subjects)) ||
+		(heldStudentMemo && ui->studentMemoTextEdit->toPlainText() != loadedStudent.memo);
+	if (overlappingInput && !confirmStudentEditorChanges(false)) return false;
+
+	if (heldStudentSubjects) ui->studentSubjectsTextEdit->setPlainText(*heldStudentSubjects);
+	if (heldStudentMemo) ui->studentMemoTextEdit->setPlainText(*heldStudentMemo);
+	heldStudentSubjects.reset();
+	heldStudentMemo.reset();
+	heldStudentInput = false;
+	return true;
+}
+
 // 生徒編集欄の内容を更新または新規追加して保存する
-bool MainWindow::saveStudentFromEditor()
+MainWindow::EditorSaveResult MainWindow::saveStudentFromEditor(bool forViewMode)
 {
 	studentDeselectTimer->stop();
 
-	if (!saveLessonMemo()) return false;
+	if ((forViewMode || heldStudentInput) && !studentEditorHasChanges())
+		return EditorSaveResult::Unchanged;
+	if (!forViewMode && !saveLessonMemo()) return EditorSaveResult::Error;
 
 	const bool isUpdate =
 		loadedStudentGradeIndex >= 0 &&
@@ -895,7 +971,13 @@ bool MainWindow::saveStudentFromEditor()
 		loadedStudentIndex < allStudents[loadedStudentGradeIndex].students.size();
 
 	if (!isUpdate && !ensureEditMode("生徒の追加"))
-		return false;
+		return EditorSaveResult::Error;
+
+	const auto invalidInput = [this, forViewMode](const QString &message)
+	{
+		if (!forViewMode) QMessageBox::warning(this, "入力エラー", message);
+		return EditorSaveResult::InvalidInput;
+	};
 
 	StudentData student = studentFromEditor();
 	QString grade = ui->studentGradeComboBox->currentText();
@@ -914,7 +996,7 @@ bool MainWindow::saveStudentFromEditor()
 		if (subjectsChanged && student.subjects.size() != registered.subjects.size())
 		{
 			ensureEditMode("教科数の変更");
-			return false;
+			return EditorSaveResult::InvalidInput;
 		}
 
 		// 無効化した入力欄の値を使わず、許可された項目だけを登録データへ反映する。
@@ -932,14 +1014,12 @@ bool MainWindow::saveStudentFromEditor()
 
 	if (name.isEmpty())
 	{
-		QMessageBox::warning(this, "入力エラー", "生徒名を入力してください。");
-		return false;
+		return invalidInput("生徒名を入力してください。");
 	}
 
 	if (grade.isEmpty())
 	{
-		QMessageBox::warning(this, "入力エラー", "学年を選択してください。");
-		return false;
+		return invalidInput("学年を選択してください。");
 	}
 
 	QVector<GradeStudents> updatedStudents = allStudents;
@@ -949,8 +1029,7 @@ bool MainWindow::saveStudentFromEditor()
             if (!(isUpdate && g == loadedStudentGradeIndex && i == loadedStudentIndex) &&
                 allStudents[g].Grade == grade && allStudents[g].students[i].Name == name)
             {
-                QMessageBox::warning(this, "入力エラー", "同じ学年に同名の生徒が登録されています。区別できる名前を指定してください。");
-                return false;
+                return invalidInput("同じ学年に同名の生徒が登録されています。区別できる名前を指定してください。");
             }
 
 	if (isUpdate && updatedStudents[loadedStudentGradeIndex].Grade == grade)
@@ -984,18 +1063,28 @@ bool MainWindow::saveStudentFromEditor()
 
 	if (!saveStudentsToFile(updatedStudents))
 	{
-		QMessageBox::warning(
-			this,
-			"保存エラー",
-			"生徒データを保存できませんでした。");
-		return false;
+		return EditorSaveResult::Error;
 	}
 
-	loadStudent();
+	if (heldStudentInput)
+	{
+		// 閲覧中の変更を保存しても、氏名などと保持中のメモ・教科は編集欄から失わない。
+		allStudents = std::move(updatedStudents);
+		loadedStudent.memo = student.memo;
+		loadedStudent.subjects = student.subjects;
+		refreshScheduleStudentChoices();
+		statusBar()->showMessage("生徒データを変更しました", 2000);
+		return EditorSaveResult::Saved;
+	}
+
+	const int scroll = ui->studentListView->verticalScrollBar()->value();
+	sortStudentList(updatedStudents);
+	allStudents = std::move(updatedStudents);
+	refreshScheduleStudentChoices();
 	renderStudentList();
 	clearStudentEntry();
 
-	// 再読込で行順が変わっても、保存後の学年と氏名で編集対象を戻す。
+	// 並べ替えで行順が変わっても、保存後の学年と氏名で編集対象を戻す。
 	const int savedGradeIndex = findGradeGroup(allStudents, grade);
 	auto *model = qobject_cast<QStandardItemModel *>(ui->studentListView->model());
 
@@ -1015,10 +1104,11 @@ bool MainWindow::saveStudentFromEditor()
 		}
 	}
 
+	if (forViewMode) ui->studentListView->verticalScrollBar()->setValue(scroll);
 	statusBar()->showMessage(
 		isUpdate ? "生徒データを変更しました" : "生徒を追加しました",
 		2000);
-	return true;
+	return EditorSaveResult::Saved;
 }
 
 // 生徒編集欄の内容を保存する

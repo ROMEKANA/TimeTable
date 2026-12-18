@@ -4,6 +4,7 @@
 #include <QAction>
 #include <QAbstractButton>
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QDir>
@@ -16,6 +17,7 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QInputDialog>
+#include <QInputMethodEvent>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -52,6 +54,20 @@
 
 #include <cstdio>
 #include <cstdlib>
+
+// GUIの待ち時間を使わず、製品と同じタイマー判定に時刻を渡す。
+struct EditModeTest
+{
+    static void checkAt(MainWindow &window, qint64 elapsed)
+    {
+        window.checkEditIdle(window.editIdleLastActivity + elapsed);
+    }
+
+    static void age(MainWindow &window, qint64 elapsed) { window.editIdleLastActivity -= elapsed; }
+    static qint64 lastActivity(const MainWindow &window) { return window.editIdleLastActivity; }
+    static bool tracking(const MainWindow &window) { return window.editIdleTimer->isActive(); }
+    static bool locked(const MainWindow &window) { return window.scheduleEditLocked; }
+};
 
 namespace
 {
@@ -117,6 +133,233 @@ QJsonArray studentSubjects(const QString &path)
     const auto student = groups.at(0).toObject().value("students").toArray().at(0).toObject();
     check(student.value("name").toString() == "A", "student A fixture");
     return student.value("subjects").toArray();
+}
+
+void exerciseEditMode(const QString &base, const QString &studentsPath, const QString &weekPath)
+{
+    constexpr qint64 minute = 60'000;
+    const QString teachersPath = base + "/data/teachers.json";
+    const QString masterPath = base + "/data/master.json";
+    const QByteArray teachersBefore = R"({"version":2,"teachers":[{"name":"T1","oneOnTwoRate":1800},{"name":"T2"}]})";
+    const QByteArray studentsBefore = read(studentsPath);
+    const QByteArray scheduleBefore = read(weekPath);
+    const LocalData local(base, base + "/local");
+    put(teachersPath, teachersBefore);
+
+    MainWindow window(weekPath, nullptr, base + "/local");
+    auto &mode = widget<QPushButton>(window, "scheduleEditModeButton");
+    auto &table = widget<QTableWidget>(window, "scheduleTable");
+    auto &subject = widget<QComboBox>(window, "student1SubjectComboBox");
+    auto &studentList = widget<QListView>(window, "studentListView");
+    auto &studentName = widget<QLineEdit>(window, "studentNameInput");
+    auto &studentMemo = widget<QTextEdit>(window, "studentMemoTextEdit");
+    auto &studentSubjectsEdit = widget<QTextEdit>(window, "studentSubjectsTextEdit");
+    auto &teacherList = widget<QListView>(window, "teacherListView");
+    auto &teacherName = widget<QLineEdit>(window, "teacherNameInput");
+    auto &teacherMemo = widget<QTextEdit>(window, "teacherMemoTextEdit");
+    auto &pay = widget<QSpinBox>(window, "teacherOneOnTwoRateSpinBox");
+    const auto select = [](QListView &view, int row)
+    {
+        const auto index = view.model()->index(row, 0);
+        view.setCurrentIndex(index);
+        emit view.clicked(index);
+    };
+    auto guard = QTimer{};
+    const char *phase = "idle and IME";
+    QObject::connect(&guard, &QTimer::timeout, [&phase]()
+    {
+        if (const auto *dialog = QApplication::activeModalWidget())
+            check(false, qPrintable(QString("unexpected dialog during %1: %2").arg(phase, dialog->windowTitle())));
+    });
+    guard.start(1500);
+
+    check(EditModeTest::locked(window) && !EditModeTest::tracking(window), "view mode starts with timer stopped");
+    mode.click();
+    check(EditModeTest::tracking(window), "missing local settings default to enabled");
+    EditModeTest::checkAt(window, 5 * minute - 1);
+    check(!EditModeTest::locked(window), "five-minute boundary");
+
+    EditModeTest::age(window, 2 * minute);
+    const auto beforeMove = EditModeTest::lastActivity(window);
+    QMouseEvent move(QEvent::MouseMove, QPointF(1, 1), QPointF(1, 1),
+                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(table.viewport(), &move);
+    check(EditModeTest::lastActivity(window) == beforeMove, "mouse hover leaves elapsed time alone");
+    QWidget otherWindow;
+    QKeyEvent key(QEvent::KeyPress, Qt::Key_Shift, Qt::ShiftModifier);
+    QApplication::sendEvent(&otherWindow, &key);
+    check(EditModeTest::lastActivity(window) == beforeMove, "input outside the window does not restart timer");
+    QApplication::sendEvent(&studentName, &key);
+    check(EditModeTest::lastActivity(window) > beforeMove, "key input restarts timer");
+
+    QInputMethodEvent preedit("変換中", {});
+    QApplication::sendEvent(&studentName, &preedit);
+    EditModeTest::checkAt(window, 5 * minute);
+    check(!EditModeTest::locked(window), "IME composition defers timer lock");
+    QInputMethodEvent endComposition;
+    QApplication::sendEvent(&studentName, &endComposition);
+    QDialog modal(&window);
+    modal.setModal(true);
+    modal.show();
+    EditModeTest::checkAt(window, 5 * minute);
+    check(!EditModeTest::locked(window), "modal dialog defers timer lock");
+    modal.hide();
+    window.setWindowState(Qt::WindowMinimized);
+    EditModeTest::checkAt(window, 35 * minute);
+    check(EditModeTest::locked(window) && !EditModeTest::tracking(window), "minimized window locks after elapsed-time jump");
+    window.setWindowState(Qt::WindowNoState);
+    check(read(weekPath) == scheduleBefore && read(studentsPath) == studentsBefore && read(teachersPath) == teachersBefore,
+          "clean transition leaves old files byte-for-byte");
+
+    mode.click();
+    phase = "manual save";
+    select(studentList, 0);
+    select(teacherList, 0);
+    studentMemo.setPlainText("正常な生徒編集");
+    teacherMemo.setPlainText("正常な講師編集");
+    subject.setCurrentText("数学");
+    mode.click();
+    phase = "invalid drafts";
+    check(EditModeTest::locked(window) && table.currentRow() == 0 && table.currentColumn() == 0 &&
+          studentList.currentIndex().row() == 0 && teacherList.currentIndex().row() == 0, "manual save keeps selections");
+    check(read(studentsPath).contains("正常な生徒編集") && read(teachersPath).contains("正常な講師編集") &&
+          read(weekPath) != scheduleBefore, "manual switch saves all valid changes");
+
+    mode.click();
+    studentName.clear();
+    studentMemo.setPlainText("保持する生徒メモ");
+    studentSubjectsEdit.setPlainText("保持中の教科:");
+    teacherName.setText("T2");
+    pay.setValue(2500);
+    subject.setCurrentIndex(0);
+    const QByteArray validStudents = read(studentsPath);
+    const QByteArray validTeachers = read(teachersPath);
+    const QByteArray validSchedule = read(weekPath);
+    EditModeTest::checkAt(window, 5 * minute);
+    check(EditModeTest::locked(window) && read(studentsPath) == validStudents &&
+          read(teachersPath) == validTeachers && read(weekPath) == validSchedule, "three invalid drafts are held silently");
+    check(!studentName.isEnabled() && studentName.text().isEmpty() && studentMemo.toPlainText() == "正常な生徒編集" &&
+          !pay.isEnabled() && pay.findChild<QLineEdit *>()->echoMode() == QLineEdit::Password,
+          "draft fields stay restricted and teacher pay stays masked");
+
+    auto &lessonMemo = widget<QTextEdit>(window, "student1MemoTextEdit");
+    phase = "permitted view edits";
+    check(lessonMemo.isEnabled(), "registered lesson memo is available while schedule input is held");
+    lessonMemo.setPlainText("閲覧中の授業メモ");
+    widget<QPushButton>(window, "applyCellButton").click();
+    studentMemo.setPlainText("閲覧中の生徒メモ");
+    studentSubjectsEdit.setPlainText("国語: 新教材\n数学:\n国語:\n英語:");
+    widget<QPushButton>(window, "studentApplyButton").click();
+    const auto viewSaved = read(studentsPath);
+    check(viewSaved.contains("閲覧中の生徒メモ") && viewSaved.contains("閲覧中の授業メモ") &&
+          viewSaved.contains("新教材") && !viewSaved.contains("保持中の教科"), "view saves permitted changes only");
+
+    phase = "cancel student selection";
+    answerDialog(QMessageBox::Cancel);
+    select(studentList, 1);
+    check(studentList.currentIndex().row() == 0 && studentName.text().isEmpty(), "student discard cancellation restores selection");
+    phase = "cancel teacher selection";
+    answerDialog(QMessageBox::Cancel);
+    select(teacherList, 1);
+    check(teacherList.currentIndex().row() == 0 && teacherName.text() == "T2", "teacher discard cancellation restores selection");
+    phase = "cancel cell selection";
+    answerDialog(QMessageBox::Cancel);
+    table.setCurrentCell(0, 1);
+    check(table.currentColumn() == 0 && subject.currentText().isEmpty(), "cell discard cancellation restores selection");
+    phase = "cancel week change";
+    answerDialog(QMessageBox::Cancel);
+    widget<QPushButton>(window, "nextWeekButton").click();
+    check(table.horizontalHeaderItem(0)->text().contains("9/7"), "cancelling discard keeps the week");
+
+    mode.click();
+    phase = "resume and save conflict";
+    check(studentName.text().isEmpty() && studentMemo.toPlainText() == "保持する生徒メモ" &&
+          studentSubjectsEdit.toPlainText() == "保持中の教科:" && teacherName.text() == "T2" &&
+          pay.value() == 2500 && subject.currentText().isEmpty(), "editing resumes exact held values");
+    teacherName.setText("T1");
+    subject.setCurrentText("国語");
+    put(weekPath, scheduleBefore);
+    answerDialog(QMessageBox::Ok);
+    EditModeTest::checkAt(window, 5 * minute);
+    check(!EditModeTest::locked(window) && !EditModeTest::tracking(window) &&
+          read(weekPath) == scheduleBefore && read(teachersPath) != validTeachers && read(studentsPath) == viewSaved,
+          "save conflict preserves disk and edit mode, with already saved teacher changes retained");
+    EditModeTest::checkAt(window, 60 * minute);
+    check(!EditModeTest::tracking(window), "idle retries are suspended after an error");
+    put(weekPath, validSchedule);
+    QApplication::sendEvent(&studentName, &key);
+    check(EditModeTest::tracking(window), "next deliberate input restarts auto-lock after error");
+    EditModeTest::checkAt(window, 5 * minute);
+    check(EditModeTest::locked(window) && read(weekPath) != validSchedule &&
+          studentName.text().isEmpty(), "retry saves valid schedule while invalid student remains held");
+    answerDialog(QMessageBox::Discard);
+    select(studentList, 1);
+    check(studentList.currentIndex().row() == 1 && studentName.text() == "B", "discard changes only the selected student's editor");
+
+    auto &settings = widget<QAction>(window, "actionSettings");
+    phase = "settings";
+    mode.click();
+    EditModeTest::age(window, 4 * minute);
+    const auto beforeSettings = EditModeTest::lastActivity(window);
+    QTimer::singleShot(0, []()
+    {
+        auto &dialog = *QApplication::activeModalWidget();
+        auto &enabled = widget<QCheckBox>(dialog, "scheduleEditAutoLockCheckBox");
+        auto &minutes = widget<QComboBox>(dialog, "scheduleEditAutoLockMinutesComboBox");
+        check(enabled.isChecked() && minutes.count() == 6 && minutes.currentData().toInt() == 5, "old settings use defaults");
+        enabled.setChecked(false);
+        check(!minutes.isEnabled(), "disabled auto-lock disables time choice");
+        minutes.setCurrentIndex(minutes.findData(1));
+        widget<QDialogButtonBox>(dialog, "buttonBox").button(QDialogButtonBox::Save)->click();
+    });
+    settings.trigger();
+    EditModeTest::checkAt(window, 35 * minute);
+    check(!EditModeTest::locked(window) && !EditModeTest::tracking(window), "saving disabled setting stops timer");
+    check(read(local.filePath("localSettings.json")).contains("scheduleEditAutoLockMinutes") &&
+          !read(masterPath).contains("scheduleEditAutoLock"), "idle settings are local only");
+    mode.click();
+    check(EditModeTest::locked(window), "manual locking still works with auto-lock disabled");
+    MainWindow reopened(weekPath, nullptr, base + "/local");
+    widget<QPushButton>(reopened, "scheduleEditModeButton").click();
+    check(!EditModeTest::tracking(reopened), "disabled setting survives restart");
+    QTimer::singleShot(0, []()
+    {
+        auto &dialog = *QApplication::activeModalWidget();
+        auto &enabled = widget<QCheckBox>(dialog, "scheduleEditAutoLockCheckBox");
+        auto &minutes = widget<QComboBox>(dialog, "scheduleEditAutoLockMinutesComboBox");
+        check(!enabled.isChecked() && !minutes.isEnabled() && minutes.currentData().toInt() == 1, "stored time survives restart");
+        enabled.setChecked(true);
+        widget<QDialogButtonBox>(dialog, "buttonBox").button(QDialogButtonBox::Save)->click();
+    });
+    widget<QAction>(reopened, "actionSettings").trigger();
+    check(EditModeTest::tracking(reopened) && EditModeTest::lastActivity(reopened) > beforeSettings,
+          "re-enabling starts elapsed time from the settings save");
+    EditModeTest::checkAt(reopened, minute - 1);
+    check(!EditModeTest::locked(reopened), "shortened boundary is applied");
+    EditModeTest::checkAt(reopened, minute);
+    check(EditModeTest::locked(reopened), "one minute triggers automatic transition");
+
+    phase = "new student and teacher drafts";
+    auto &reopenedMode = widget<QPushButton>(reopened, "scheduleEditModeButton");
+    reopenedMode.click();
+    auto &newStudentName = widget<QLineEdit>(reopened, "studentNameInput");
+    auto &newStudentGrade = widget<QComboBox>(reopened, "studentGradeComboBox");
+    auto &newTeacherName = widget<QLineEdit>(reopened, "teacherNameInput");
+    newStudentName.setText("新規生徒");
+    newTeacherName.setText("新規講師");
+    const auto beforeRegistration = read(studentsPath);
+    EditModeTest::checkAt(reopened, minute);
+    check(EditModeTest::locked(reopened) && read(studentsPath) == beforeRegistration &&
+          read(teachersPath).contains("新規講師") && newStudentName.text() == "新規生徒",
+          "valid teacher is registered alongside incomplete new student");
+    answerDialog(QMessageBox::Cancel);
+    check(!reopened.close() && newStudentName.text() == "新規生徒", "cancelling close preserves new draft");
+
+    reopenedMode.click();
+    newStudentGrade.setCurrentText("中1");
+    reopenedMode.click();
+    check(EditModeTest::locked(reopened) && read(studentsPath).contains("新規生徒"),
+          "fixing new student draft and locking manually registers it");
 }
 
 void exerciseMemoEditor(const QString &studentsPath, const QString &weekPath, const QString &nextWeekPath)
@@ -1201,6 +1444,11 @@ int runIsolated(const QStringList &arguments)
     if (arguments.contains("--settings"))
     {
         exerciseSettings(base, weekPath);
+        return 0;
+    }
+    if (arguments.contains("--edit-mode"))
+    {
+        exerciseEditMode(base, studentsPath, weekPath);
         return 0;
     }
     if (arguments.contains("--student-list-print"))

@@ -242,6 +242,7 @@ void MainWindow::applyLoadedSchedule(const QDate &monday, const QString &path,
     schedule = loadedSchedule;
     activeSchedulePath = path;
     sentStudents = loadedSentStudents;
+    scheduleBaseline = scheduleToJson();
 
     renderTable();
     clearCellEditHistory();
@@ -428,6 +429,8 @@ void MainWindow::switchScheduleWeek(const QDate &date)
     {
         return;
     }
+
+    if (heldScheduleInput && !confirmDiscardHeldInput("週を切り替え")) return;
 
     if (QFile::exists(scheduleFilePath(targetMonday)))
     {

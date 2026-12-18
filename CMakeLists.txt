@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.4.01 LANGUAGES CXX)
+project(TimeTable VERSION 0.4.02 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,6 +16,7 @@ qt_standard_project_setup()
 
 set(TIMETABLE_WINDOW_SOURCES
     src/app/mainwindow.cpp
+    src/app/editMode.cpp
     src/app/mainwindow.h
     src/app/mainwindow.ui
     src/settings/settingsdialog.cpp
@@ -23,6 +24,7 @@ set(TIMETABLE_WINDOW_SOURCES
     src/settings/settingsdialog.ui
     src/settings/editpassword.cpp
     src/settings/editpassword.h
+    src/settings/editidle.h
     src/schedule/scheduleTab.cpp
     src/schedule/scheduleData.cpp
     src/schedule/scheduleStorage.cpp
@@ -190,11 +192,12 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME lesson-memo COMMAND LessonMemoTests)
     add_test(NAME tab-navigation COMMAND LessonMemoTests --tab-navigation --diagnose-tabs)
     add_test(NAME settings COMMAND LessonMemoTests --settings)
+    add_test(NAME edit-mode COMMAND LessonMemoTests --edit-mode)
     add_test(NAME student-list-print COMMAND LessonMemoTests --student-list-print)
     add_test(NAME local-data COMMAND LessonMemoTests --local-data)
     add_test(NAME manual COMMAND LessonMemoTests --manual)
     add_test(NAME shared-session COMMAND LessonMemoTests --shared-session)
-    set_tests_properties(lesson-memo tab-navigation settings student-list-print local-data shared-session manual
+    set_tests_properties(lesson-memo tab-navigation settings edit-mode student-list-print local-data shared-session manual
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)

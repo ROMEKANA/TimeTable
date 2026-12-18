@@ -505,72 +505,26 @@ void MainWindow::scheduleTabConnects()
             }
 
             scheduleEditorDirty = true;
+            invalidatedScheduleDraft = false;
             refreshLessonMemo();
         });
     }
 
-    connect(ui->teacherComboBox, &QComboBox::currentTextChanged, this, [this]()
-        { if (!isLoadingCell) scheduleEditorDirty = true; });
     connect(
         ui->lessonMaxStudentsSpinBox,
         qOverload<int>(&QSpinBox::valueChanged),
         this,
         [this](int)
         {
-            if (!isLoadingCell) scheduleEditorDirty = true;
-            updateCell();
+            if (isLoadingCell || scheduleEditLocked) return;
+            scheduleEditorDirty = true;
+            // 人数の変更だけで、入力途中の授業を確定しない。
+            if (saveLessonMemo()) applyScheduleEditor(true);
         });
 
     connect(ui->undoButton, &QPushButton::clicked, this, &MainWindow::undoCellEdit);
     connect(ui->redoButton, &QPushButton::clicked, this, &MainWindow::redoCellEdit);
 
-    ui->scheduleTable->viewport()->installEventFilter(this);
-    ui->student1MemoTextEdit->installEventFilter(this);
-    ui->student1MemoTextEdit->viewport()->installEventFilter(this);
-}
-
-// 共通の閲覧モードと編集モードを切り替える
-void MainWindow::toggleScheduleEditMode()
-{
-    if (scheduleEditLocked)
-    {
-        requestEditMode();
-        return;
-    }
-
-    // 無効になる入力欄に未反映の変更が残らないよう、閲覧モードに入る前に確認する。
-    if (!confirmStudentEditorChanges() ||
-        !confirmTeacherEditorChanges() ||
-        !confirmSaveScheduleChanges("閲覧モードへの切り替え"))
-    {
-        return;
-    }
-
-    scheduleEditLocked = true;
-    updateEditModeUi();
-    statusBar()->showMessage("閲覧モードに切り替えました", 2000);
-}
-
-// 設定された手順で編集モードへの切り替えを確認する。
-void MainWindow::requestEditMode()
-{
-    if (scheduleEditConfirmOnUnlock == EditPassword::Confirmation &&
-        QMessageBox::question(this, "編集モードへの切り替え",
-            "変更や給与明細の出力ができる編集モードに切り替えますか？",
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-    {
-        return;
-    }
-
-    if (scheduleEditConfirmOnUnlock == EditPassword::Password &&
-        !EditPassword::authenticate(this, scheduleEditPassword))
-    {
-        return;
-    }
-
-    scheduleEditLocked = false;
-    updateEditModeUi();
-    statusBar()->showMessage("編集モードに切り替えました", 2000);
 }
 
 // 現在の編集モードに合わせて入力欄と表示を更新する
@@ -683,13 +637,20 @@ void MainWindow::saveScheduleFromUi()
 }
 
 // 現在の時間割データからテーブル全体を再構築する
-void MainWindow::renderTable()
+void MainWindow::renderTable(bool preserveSelection)
 {
     // 表を組み替えている間は、選択シグナルで編集欄を読み書きしない。
     const QSignalBlocker tableSignals(ui->scheduleTable);
-    selectedRow = -1;
-    selectedColumn = -1;
-    scheduleEditorDirty = false;
+    if (!preserveSelection)
+    {
+        selectedRow = -1;
+        selectedColumn = -1;
+        scheduleEditorDirty = false;
+        heldScheduleInput = false;
+        invalidatedScheduleDraft = false;
+    }
+    const int horizontalPosition = ui->scheduleTable->horizontalScrollBar()->value();
+    const int verticalPosition = ui->scheduleTable->verticalScrollBar()->value();
 
     QStringList horizontalHeaders;
     QStringList verticalHeaders;
@@ -834,7 +795,14 @@ void MainWindow::renderTable()
         }
     }
 
-    if (totalColumns > 0 && tableRowCount() > 0)
+    if (preserveSelection && isValidCellIndex(selectedRow, selectedColumn))
+    {
+        ui->scheduleTable->setCurrentCell(selectedRow, selectedColumn, QItemSelectionModel::ClearAndSelect);
+        ui->scheduleTable->horizontalScrollBar()->setValue(horizontalPosition);
+        ui->scheduleTable->verticalScrollBar()->setValue(verticalPosition);
+        updateSameStudentHighlight();
+    }
+    else if (!preserveSelection && totalColumns > 0 && tableRowCount() > 0)
     {
         loadCell(0, 0);
     }
@@ -1020,11 +988,15 @@ bool MainWindow::isValidCellIndex(int row, int column)
 // 直前の編集を反映して指定セルを編集欄へ読み込む
 void MainWindow::loadCell(int row, int column)
 {
+    if (switchingScheduleCell) return;
+    const QScopedValueRollback<bool> switching(switchingScheduleCell, true);
     scheduleDeselectTimer->stop();
     scheduleReclickedCell = QPersistentModelIndex();
 
-    // 保存できなかった場合は元のセルを選び直し、メモの入力を残す。
-    const bool canSwitch = !savingLessonMemo && updateCell();
+    // 同じセルを再表示する場合は、保持中の入力欄をそのまま使う。
+    const bool sameCellWithHeldInput = heldScheduleInput && row == selectedRow && column == selectedColumn;
+    const bool canSwitch = !sameCellWithHeldInput && !savingLessonMemo &&
+        (!heldScheduleInput || confirmDiscardHeldInput("選択を切り替え")) && updateCell();
     if (!canSwitch)
     {
         row = selectedRow;
@@ -1049,6 +1021,8 @@ void MainWindow::loadCell(int row, int column)
 
     if (!canSwitch) return;
 
+    heldScheduleInput = false;
+    invalidatedScheduleDraft = false;
     isLoadingCell = true;
 
     if (!hasCell)
@@ -1128,42 +1102,68 @@ bool MainWindow::updateCell()
 {
     if (isLoadingCell) return true;
     if (!saveLessonMemo()) return false;
-    if (scheduleEditLocked || !scheduleEditorDirty || !scheduleMonday.isValid()) return true;
-    if (!isValidCellIndex(selectedRow, selectedColumn)) return true;
+    return applyScheduleEditor() != EditorSaveResult::Error;
+}
 
-    const int dayIndex = dayIndexFromColumn(selectedColumn);
-    const int teacherIndex = teacherIndexFromColumn(selectedColumn);
-    const int periodIndex = periodIndexFromTableRow(selectedRow);
-    const int studentIndex = studentIndexFromTableRow(selectedRow);
+// 選択中のセルの登録内容を参照する。
+const LessonData &MainWindow::selectedScheduleLesson() const
+{
+    return schedule[dayIndexFromColumn(selectedColumn)][teacherIndexFromColumn(selectedColumn)]
+        .lessons[periodIndexFromTableRow(selectedRow)][studentIndexFromTableRow(selectedRow)];
+}
 
-    const LessonData before =
-        schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
+// 編集欄から授業を作る。空のセルには人数を保存しない。
+LessonData MainWindow::scheduleLessonFromEditor() const
+{
+    LessonData lesson;
+    lesson.studentName = ui->student1ComboBox->currentText();
+    lesson.studentGrade = ui->student1GradeComboBox->currentText();
+    lesson.subject = ui->student1SubjectComboBox->currentText();
 
-    LessonData after;
-    after.studentName = ui->student1ComboBox->currentText();
-    after.studentGrade = ui->student1GradeComboBox->currentText();
-    after.subject = ui->student1SubjectComboBox->currentText();
-
-    if (!lessonDataIsEmpty(after))
+    if (!lessonDataIsEmpty(lesson))
     {
         const int capacity = ui->lessonMaxStudentsSpinBox->value();
-        after.maxStudents = capacity >= MaxStudentPerTeacher ? 0 : qBound(1, capacity, MaxStudentPerTeacher);
+        lesson.maxStudents = capacity >= MaxStudentPerTeacher ? 0 : qBound(1, capacity, MaxStudentPerTeacher);
     }
+    return lesson;
+}
 
+// 自動保存では入力途中の授業を除外し、編集欄に残す。
+MainWindow::EditorSaveResult MainWindow::applyScheduleEditor(bool validateInput)
+{
+    if (scheduleEditLocked || !scheduleEditorDirty) return EditorSaveResult::Unchanged;
+    if (!scheduleMonday.isValid() || !isValidCellIndex(selectedRow, selectedColumn))
+        return EditorSaveResult::Unchanged;
+
+    const LessonData before = selectedScheduleLesson();
+    const LessonData after = scheduleLessonFromEditor();
+    if (lessonDataEquals(before, after))
+    {
+        scheduleEditorDirty = false;
+        invalidatedScheduleDraft = false;
+        return EditorSaveResult::Unchanged;
+    }
+    if (validateInput && (invalidatedScheduleDraft || (!lessonDataIsEmpty(after) &&
+        (after.studentGrade.trimmed().isEmpty() || lessonDataIsIncomplete(after.studentName, after.subject)))))
+        return EditorSaveResult::InvalidInput;
+
+    if (!setLessonAtCell(selectedRow, selectedColumn, after))
+    {
+        QMessageBox::warning(this, "反映エラー", "編集中の授業を時間割に反映できませんでした。");
+        return EditorSaveResult::Error;
+    }
     scheduleEditorDirty = false;
-    if (lessonDataEquals(before, after)) return true;
-
-    setLessonAtCell(selectedRow, selectedColumn, after);
+    invalidatedScheduleDraft = false;
     pushCellEdit(selectedRow, selectedColumn, before, after);
 
-    const int firstRow = tableRowOf(periodIndex, 0);
+    const int firstRow = tableRowOf(periodIndexFromTableRow(selectedRow), 0);
     for (int studentRow = 0; studentRow < MaxStudentPerTeacher; ++studentRow)
     {
         renderCell(firstRow + studentRow, selectedColumn);
     }
 
     updateSameStudentHighlight();
-    return true;
+    return EditorSaveResult::Saved;
 }
 
 // 選択中のセルと学年・生徒・教科から、現在の共通メモを表示する。
@@ -1174,6 +1174,12 @@ void MainWindow::refreshLessonMemo()
         ui->student1ComboBox->currentText(),
         ui->student1SubjectComboBox->currentText()
     };
+    if (scheduleEditLocked && heldScheduleInput && isValidCellIndex(selectedRow, selectedColumn))
+    {
+        // 閲覧中の授業メモは、保持した入力の生徒ではなく登録済みの授業に対して編集する。
+        const auto &lesson = selectedScheduleLesson();
+        lessonMemoTarget = {lesson.studentGrade, lesson.studentName, lesson.subject};
+    }
 
     const StudentSubjectData *subject = nullptr;
     if (isValidCellIndex(selectedRow, selectedColumn))
@@ -1198,6 +1204,11 @@ bool MainWindow::saveLessonMemo()
     // 保存エラーのダイアログを閉じるまでは、同じ入力の保存を重ねない。
     const QScopedValueRollback<bool> saving(savingLessonMemo, true);
     const auto &[grade, name, subject] = lessonMemoTarget;
+    if (!studentSubjectFor(grade, name, subject))
+    {
+        QMessageBox::warning(this, "保存エラー", "授業メモの保存先となる生徒・教科を確認できませんでした。");
+        return false;
+    }
     if (!saveStudentSubjectLessonMemo(grade, name, subject, input)) return false;
 
     displayedLessonMemo = input;
@@ -1595,7 +1606,11 @@ void MainWindow::updateTeacherComboBox(QComboBox *comboBox)
 bool MainWindow::saveScheduleToFile()
 {
     if (!updateCell()) return false;
+    return writeScheduleToFile();
+}
 
+bool MainWindow::writeScheduleToFile()
+{
     if (!scheduleMonday.isValid())
     {
         QMessageBox::warning(
@@ -1605,7 +1620,9 @@ bool MainWindow::saveScheduleToFile()
         return false;
     }
 
-    if (!writeDataFile(currentSchedulePath(), scheduleToJson().toUtf8())) return false;
+    const QString content = scheduleToJson();
+    if (!writeDataFile(currentSchedulePath(), content.toUtf8())) return false;
+    scheduleBaseline = content;
     pendingSentStudentCutDepth = 0;
 
     statusBar()->showMessage(
@@ -1638,6 +1655,8 @@ void MainWindow::loadScheduleButton()
     {
         return;
     }
+
+    if (heldScheduleInput && !confirmDiscardHeldInput("時間割を読み込み")) return;
 
     if (!loadScheduleFromFilePath(fileName))
     {
@@ -1835,6 +1854,7 @@ void MainWindow::copySelectedWeekToCurrentWeek()
 // Enterキー操作と時間割の横スクロールを処理する
 bool MainWindow::eventFilter(QObject *object, QEvent *event)
 {
+    trackEditIdleEvent(object, event);
     if (object == ui->mainTabWidget->tabBar())
     {
         // 見出しに残ったカーソルへのホイール入力で画面が切り替わるのを防ぐ。

@@ -1,9 +1,11 @@
 #include "mainwindow.h"
+#include "editidle.h"
 #include "editpassword.h"
 #include "settingsdialog.h"
 #include "ui_mainwindow.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QByteArray>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -157,11 +159,13 @@ MainWindow::MainWindow(const QString &startupScheduleFilePath, QWidget *parent, 
     setupManualTab();
 
     ui->scheduleTable->setCurrentCell(0, 0);
+    setupEditIdle();
 }
 
 // メインウィンドウのUIを破棄する
 MainWindow::~MainWindow()
 {
+    qApp->removeEventFilter(this);
     delete ui;
 }
 
@@ -169,8 +173,9 @@ MainWindow::~MainWindow()
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     if ((!guidanceReportPdfSourcePath.isEmpty() && !confirmDiscardGuidanceReportInput()) ||
-        !confirmStudentEditorChanges() || !confirmTeacherEditorChanges() ||
-        !confirmSaveScheduleChanges("時間割の保存"))
+        !confirmStudentEditorChanges(false) || !confirmTeacherEditorChanges(false) ||
+        !confirmSaveScheduleChanges("時間割の保存") ||
+        ((heldStudentInput || heldTeacherInput || heldScheduleInput) && !confirmDiscardHeldInput("終了し")))
     {
         event->ignore();
         emit closeCancelled();
@@ -680,13 +685,13 @@ void MainWindow::refreshAfterMasterDataChanged(
         clearStudentEntry();
         renderStudentList();
 
-        if (!ui->teacherListView->currentIndex().isValid())
+        if (!ui->teacherListView->currentIndex().isValid() && !heldTeacherInput)
         {
             clearTeacherEntry();
         }
     }
 
-    renderTable();
+    renderTable(!scheduleStructureChanged);
 
     if (scheduleStructureChanged)
     {
@@ -1158,7 +1163,9 @@ void MainWindow::showSettingsDialog(int initialTab)
     QJsonObject root = loadMasterJson();
     if (masterLoadFailed) return;
     normalizeMasterJson(&root);
-    const QJsonObject shown = withPdfDirectories(root);
+    QJsonObject shown = withPdfDirectories(root);
+    shown[EditIdle::EnabledKey] = EditIdle::enabled(localSettings);
+    shown[EditIdle::MinutesKey] = EditIdle::minutes(localSettings);
 
     SettingsDialog dialog(
         shown,
@@ -1193,6 +1200,11 @@ void MainWindow::showSettingsDialog(int initialTab)
         QMessageBox::warning(this, "保存先の設定", "PDFフォルダーは実行フォルダーからの相対パス、またはドライブ名を含む絶対パスで入力してください。");
         return;
     }
+    for (const char *key : {EditIdle::EnabledKey, EditIdle::MinutesKey})
+    {
+        const QJsonValue value = updatedSettings.take(key);
+        if (value != shown.value(key)) updatedLocal[key] = value;
+    }
     normalizeMasterJson(&updatedSettings);
 
     const QStringList updatedDays = dialog.days();
@@ -1208,6 +1220,8 @@ void MainWindow::showSettingsDialog(int initialTab)
         updatedSettings.value("subjects") != root.value("subjects");
     const bool jsonSettingsChanged = updatedSettings != root;
     const bool localSettingsChanged = updatedLocal != localSettings;
+    const bool idleSettingsChanged = EditIdle::enabled(updatedLocal) != EditIdle::enabled(localSettings) ||
+        EditIdle::minutes(updatedLocal) != EditIdle::minutes(localSettings);
 
     if (!scheduleStructureChanged && !jsonSettingsChanged && !localSettingsChanged)
     {
@@ -1217,10 +1231,11 @@ void MainWindow::showSettingsDialog(int initialTab)
 
     if (scheduleStructureChanged && !ensureScheduleEditable("時間割の構成変更")) return;
 
-    if (!updateCell()) return;
+    if (scheduleStructureChanged && !updateCell()) return;
 
     if (masterListsChanged &&
-        (!confirmStudentEditorChanges() || !confirmTeacherEditorChanges()))
+        ((heldStudentInput && !confirmDiscardHeldInput("設定を反映し")) ||
+         !confirmStudentEditorChanges(false) || (!scheduleEditLocked && !confirmTeacherEditorChanges())))
     {
         return;
     }
@@ -1311,6 +1326,7 @@ void MainWindow::showSettingsDialog(int initialTab)
     }
 
     const bool localSaved = !localSettingsChanged || saveLocalSettings(updatedLocal);
+    if (localSaved && idleSettingsChanged) resetEditIdleTimer();
     if (!jsonSettingsChanged && !scheduleStructureChanged)
     {
         if (localSaved)

@@ -58,6 +58,7 @@ void MainWindow::initializeTable()
         schedule.append(QVector<TeacherColumn>{emptyColumn});
     }
 
+    scheduleBaseline = scheduleToJson();
     clearCellEditHistory();
 }
 
