@@ -1,5 +1,6 @@
 #include "settingsdialog.h"
 #include "editidle.h"
+#include "pdfoutputsettings.h"
 #include "studentListPrint.h"
 #include "studentSchedule.h"
 #include "editpassword.h"
@@ -367,6 +368,8 @@ void SettingsDialog::loadSettings()
     ui->schedulePrintDayHeaderHeightSpinBox->setValue(intValue("schedulePrintDayHeaderHeight", 100));
     ui->schedulePrintTeacherHeaderHeightSpinBox->setValue(intValue("schedulePrintTeacherHeaderHeight", 100));
     ui->schedulePrintAutoShrinkTextCheckBox->setChecked(intValue("schedulePrintAutoShrinkText", 0) != 0);
+    ui->openAfterPdfExportCheckBox->setChecked(PdfOutputSettings::openAfterSave(
+        sourceSettings, PdfOutputSettings::OpenAfterExport));
     ui->schedulePdfOutputDirLineEdit->setText(textValue("schedulePdfOutputDir", "schedulePDF"));
 
     const auto studentTemplate = StudentSchedule::TextTemplate::fromSettings(sourceSettings);
@@ -391,6 +394,8 @@ void SettingsDialog::loadSettings()
     ui->guidanceReportGridLineWidthSpinBox->setValue(intValue("guidanceReportGridLineWidth", 1));
     ui->guidanceReportBoldFontPointSizeSpinBox->setValue(intValue("guidanceReportBoldFontPointSize", 9));
     ui->guidanceReportTextFontPointSizeSpinBox->setValue(intValue("guidanceReportTextFontPointSize", 9));
+    ui->openAfterGuidancePdfSplitCheckBox->setChecked(PdfOutputSettings::openAfterSave(
+        sourceSettings, PdfOutputSettings::OpenAfterSplit));
     ui->guidanceReportPdfDirLineEdit->setText(textValue("guidanceReportPdfDir", "C:/SCAN"));
     ui->guidanceReportPdfOutputDirLineEdit->setText(textValue("guidanceReportPdfOutputDir", "C:/SCAN/分割後"));
     ui->guidanceReportPdfRemoveSpacesFromAutoInputCheckBox->setChecked(intValue("guidanceReportPdfRemoveSpacesFromAutoInput", 1) != 0);
@@ -478,6 +483,7 @@ void SettingsDialog::collectSettings()
     resultSettings["schedulePrintDayHeaderHeight"] = ui->schedulePrintDayHeaderHeightSpinBox->value();
     resultSettings["schedulePrintTeacherHeaderHeight"] = ui->schedulePrintTeacherHeaderHeightSpinBox->value();
     resultSettings["schedulePrintAutoShrinkText"] = ui->schedulePrintAutoShrinkTextCheckBox->isChecked() ? 1 : 0;
+    resultSettings[PdfOutputSettings::OpenAfterExport] = ui->openAfterPdfExportCheckBox->isChecked();
     resultSettings["schedulePdfOutputDir"] = ui->schedulePdfOutputDirLineEdit->text().trimmed();
 
     const StudentSchedule::TextTemplate studentTemplate{
@@ -503,6 +509,7 @@ void SettingsDialog::collectSettings()
     resultSettings["guidanceReportGridLineWidth"] = ui->guidanceReportGridLineWidthSpinBox->value();
     resultSettings["guidanceReportBoldFontPointSize"] = ui->guidanceReportBoldFontPointSizeSpinBox->value();
     resultSettings["guidanceReportTextFontPointSize"] = ui->guidanceReportTextFontPointSizeSpinBox->value();
+    resultSettings[PdfOutputSettings::OpenAfterSplit] = ui->openAfterGuidancePdfSplitCheckBox->isChecked();
     resultSettings["guidanceReportPdfDir"] = ui->guidanceReportPdfDirLineEdit->text().trimmed();
     resultSettings["guidanceReportPdfOutputDir"] = ui->guidanceReportPdfOutputDirLineEdit->text().trimmed();
     resultSettings["guidanceReportPdfRemoveSpacesFromAutoInput"] = ui->guidanceReportPdfRemoveSpacesFromAutoInputCheckBox->isChecked() ? 1 : 0;

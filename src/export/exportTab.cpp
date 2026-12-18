@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "pdfoutputsettings.h"
 #include "ui_mainwindow.h"
 #include <QTimer>
 
@@ -199,13 +200,7 @@ void MainWindow::showSchedulePrintPreview()
     QPrintPreviewDialog preview(&printer, this);
     preview.setWindowTitle("時間割表 - 印刷プレビュー");
 
-    connect(
-        &preview,
-        &QPrintPreviewDialog::paintRequested,
-        this,
-        &MainWindow::renderScheduleForPrint);
-
-    preview.exec();
+    execPrintPreview(preview, [this](QPrinter *target) { renderScheduleForPrint(target); });
 }
 
 // 読み込み済みの生徒を画面と同じ順で印刷し、時間割や生徒の保存処理を通さない。
@@ -285,6 +280,7 @@ void MainWindow::showStudentListPrintPreview()
     {
         QPrinter printer(QPrinter::HighResolution);
         printer.setDocName("生徒一覧");
+        QString pdfPath;
         if (printer.outputFormat() == QPrinter::NativeFormat)
         {
             // 初期表示をA4縦にし、プリンター選択後に実際の用紙と余白を再確認する。
@@ -302,15 +298,25 @@ void MainWindow::showStudentListPrintPreview()
             fileDialog.setDefaultSuffix("pdf");
             if (fileDialog.exec() != QDialog::Accepted)
                 return;
-            printer.setOutputFileName(fileDialog.selectedFiles().constFirst());
+            pdfPath = fileDialog.selectedFiles().constFirst();
         }
 
         QString error = StudentListPrint::configurePrinter(printer, settings);
-        if (error.isEmpty())
-            error = StudentListPrint::render(printer, rows, settings);
-        if (error.isEmpty())
+        const auto render = [&](QPrinter *target)
+        {
+            error = StudentListPrint::render(*target, rows, settings);
+            return error.isEmpty();
+        };
+        const bool saved = error.isEmpty() && (pdfPath.isEmpty()
+            ? render(&printer)
+            : renderPdfToFile(&printer, pdfPath, render));
+        if (saved)
+        {
             dialog.accept();
-        else
+            if (!pdfPath.isEmpty())
+                showPdfOutputLocation({pdfPath}, "生徒一覧PDFを保存しました", PdfOutputSettings::OpenAfterExport);
+        }
+        else if (!error.isEmpty())
             QMessageBox::warning(&dialog, "生徒一覧印刷", error);
     });
 
@@ -364,17 +370,8 @@ void MainWindow::exportSchedulePdf()
         filePath += ".pdf";
     }
 
-    QTemporaryFile staged(QFileInfo(filePath).absolutePath() + "/.timetable-pdf-XXXXXX");
-    if (!staged.open())
-    {
-        QMessageBox::warning(this, "PDF出力エラー", "出力先に一時ファイルを作成できません。元のPDFは変更していません。");
-        return;
-    }
-    staged.close();
-
     QPrinter printer(QPrinter::HighResolution);
     printer.setOutputFormat(QPrinter::PdfFormat);
-    printer.setOutputFileName(staged.fileName());
     printer.setPageLayout(
         QPageLayout(
             QPageSize(QPageSize::A4),
@@ -382,9 +379,15 @@ void MainWindow::exportSchedulePdf()
             QMarginsF(8, 8, 8, 8)));
     printer.setDocName("時間割表");
 
-    renderScheduleForPrint(&printer);
-    if (!finishPdfExport(staged.fileName(), filePath, &printer)) return;
-    statusBar()->showMessage("時間割表PDFを保存しました", 2000);
+    if (!renderPdfToFile(&printer, filePath, [this](QPrinter *target)
+    {
+        renderScheduleForPrint(target);
+        return true;
+    }))
+        return;
+    const QString message = "時間割表PDFを保存しました";
+    if (!showPdfOutputLocation({filePath}, message, PdfOutputSettings::OpenAfterExport))
+        statusBar()->showMessage(message, 2000);
 }
 
 // 講師と日付を選び、日別授業一覧の印刷プレビューを表示する
@@ -415,16 +418,12 @@ void MainWindow::showTeacherDailyPrintPreview()
     QPrintPreviewDialog preview(&printer, this);
     preview.setWindowTitle("講師向け授業一覧 - 印刷プレビュー");
 
-    connect(
-        &preview,
-        &QPrintPreviewDialog::paintRequested,
-        this,
+    execPrintPreview(preview,
         [this, teacherName, date](QPrinter *previewPrinter)
         {
             renderTeacherDailyReportForPrint(previewPrinter, teacherName, date);
         });
 
-    preview.exec();
 }
 
 // 時間割と講師設定から対象月の日別給与データを作る
@@ -1006,10 +1005,7 @@ void MainWindow::showSalaryStatementPrintPreview()
     QPrintPreviewDialog preview(&printer, this);
     preview.setWindowTitle("給与支払明細書 - 印刷プレビュー");
 
-    connect(
-        &preview,
-        &QPrintPreviewDialog::paintRequested,
-        this,
+    execPrintPreview(preview,
         [this, teacherName, month, deductions, dailyPays](QPrinter *previewPrinter)
         {
             renderSalaryStatementForPrint(
@@ -1020,7 +1016,6 @@ void MainWindow::showSalaryStatementPrintPreview()
                 dailyPays);
         });
 
-    preview.exec();
 }
 
 // 選択した講師と月の給与明細をPDFへ出力する
@@ -1076,17 +1071,8 @@ void MainWindow::exportSalaryStatementPdf()
         filePath += ".pdf";
     }
 
-    QTemporaryFile staged(QFileInfo(filePath).absolutePath() + "/.timetable-pdf-XXXXXX");
-    if (!staged.open())
-    {
-        QMessageBox::warning(this, "PDF出力エラー", "出力先に一時ファイルを作成できません。元のPDFは変更していません。");
-        return;
-    }
-    staged.close();
-
     QPrinter printer(QPrinter::HighResolution);
     printer.setOutputFormat(QPrinter::PdfFormat);
-    printer.setOutputFileName(staged.fileName());
     printer.setPageLayout(
         QPageLayout(
             QPageSize(QPageSize::A4),
@@ -1094,16 +1080,16 @@ void MainWindow::exportSalaryStatementPdf()
             QMarginsF(8, 8, 8, 8)));
     printer.setDocName("給与支払明細書");
 
-    renderSalaryStatementForPrint(
-        &printer,
-        teacherName,
-        month,
-        deductions,
-        dailyPays);
+    if (!renderPdfToFile(&printer, filePath, [&](QPrinter *target)
+    {
+        renderSalaryStatementForPrint(target, teacherName, month, deductions, dailyPays);
+        return true;
+    }))
+        return;
 
-    if (!finishPdfExport(staged.fileName(), filePath, &printer)) return;
-
-    statusBar()->showMessage("給与明細書PDFを保存しました", 2000);
+    const QString message = "給与明細書PDFを保存しました";
+    if (!showPdfOutputLocation({filePath}, message, PdfOutputSettings::OpenAfterExport))
+        statusBar()->showMessage(message, 2000);
 }
 
 // 生徒と授業を選び、指導報告書の印刷プレビューを表示する
@@ -1138,10 +1124,7 @@ void MainWindow::showGuidanceReportPrintPreview()
     QPrintPreviewDialog preview(&printer, this);
     preview.setWindowTitle("指導報告書 - 印刷プレビュー");
 
-    connect(
-        &preview,
-        &QPrintPreviewDialog::paintRequested,
-        this,
+    execPrintPreview(preview,
         [this, grade, studentName, subjectName, materialNames](QPrinter *previewPrinter)
         {
             renderGuidanceReportFormatForPrint(
@@ -1152,7 +1135,6 @@ void MainWindow::showGuidanceReportPrintPreview()
                 materialNames);
         });
 
-    preview.exec();
 }
 
 // 選択中セルの授業で指導報告書の印刷プレビューを表示する
@@ -1203,10 +1185,7 @@ void MainWindow::showSelectedCellGuidanceReportPrintPreview()
     QPrintPreviewDialog preview(&printer, this);
     preview.setWindowTitle("指導報告書 - 印刷プレビュー");
 
-    connect(
-        &preview,
-        &QPrintPreviewDialog::paintRequested,
-        this,
+    execPrintPreview(preview,
         [this, lesson, materialNames](QPrinter *previewPrinter)
         {
             renderGuidanceReportFormatForPrint(
@@ -1217,7 +1196,6 @@ void MainWindow::showSelectedCellGuidanceReportPrintPreview()
                 materialNames);
         });
 
-    preview.exec();
 }
 
 // 選択中セルの授業で指導報告書の印刷画面を開く
@@ -4543,6 +4521,64 @@ void MainWindow::drawSchedulePrintBody(
             }
         }
     }
+}
+
+// Qtのプレビューから実際のPDFファイルへの保存が選ばれたときだけ、安全な保存処理を通す。
+void MainWindow::execPrintPreview(QPrintPreviewDialog &preview, const std::function<void(QPrinter *)> &render)
+{
+    QString savedPath;
+    const auto connection = connect(&preview, &QPrintPreviewDialog::paintRequested, this, [&](QPrinter *printer)
+    {
+        const QString path = printer->outputFileName();
+        if (printer->outputFormat() != QPrinter::PdfFormat || path.isEmpty())
+        {
+            render(printer);
+            return;
+        }
+
+        if (renderPdfToFile(printer, path, [&](QPrinter *target)
+        {
+            render(target);
+            return true; // 描画結果は一時PDFとプリンターの状態から検証する。
+        }))
+            savedPath = path;
+    });
+    const int result = preview.exec();
+    disconnect(connection);
+    if (result == QDialog::Accepted && !savedPath.isEmpty())
+        showPdfOutputLocation({savedPath}, "PDFを保存しました", PdfOutputSettings::OpenAfterExport);
+}
+
+// 保存先と同じフォルダーに描画し、完成した一時PDFを検証してから保存する。
+bool MainWindow::renderPdfToFile(QPrinter *printer, const QString &filePath, const std::function<bool(QPrinter *)> &render)
+{
+    QTemporaryFile staged(QFileInfo(filePath).absolutePath() + "/.timetable-pdf-XXXXXX.pdf");
+    if (!staged.open())
+    {
+        QMessageBox::warning(this, "PDF出力エラー", "出力先に一時ファイルを作成できません。元のPDFは変更していません。");
+        return false;
+    }
+    staged.close();
+    const QString originalPath = printer->outputFileName();
+    printer->setOutputFileName(staged.fileName());
+    const bool saved = render(printer) && finishPdfExport(staged.fileName(), filePath, printer);
+    printer->setOutputFileName(originalPath);
+    return saved;
+}
+
+// 正常に保存したパスから表示先を求める。表示の結果はPDFの保存結果に影響しない。
+bool MainWindow::showPdfOutputLocation(const QStringList &savedPaths, const QString &message, const char *settingKey)
+{
+    if (savedPaths.isEmpty() || !PdfOutputSettings::openAfterSave(localSettings, settingKey))
+        return false;
+
+    const QFileInfo first(savedPaths.constFirst());
+    const bool selectFile = savedPaths.size() == 1;
+    const QString location = selectFile ? first.absoluteFilePath() : first.absolutePath();
+    statusBar()->showMessage(message, 5000);
+    openInFileExplorer(location, selectFile,
+        message + "が、保存先を開けませんでした。\n" + QDir::toNativeSeparators(location));
+    return true;
 }
 
 // 出力したPDFを検証し、既存PDFの退避後に置き換える。

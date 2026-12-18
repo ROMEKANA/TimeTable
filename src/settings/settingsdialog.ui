@@ -1465,6 +1465,13 @@
             </widget>
            </item>
            <item>
+            <widget class="QCheckBox" name="openAfterPdfExportCheckBox">
+             <property name="text">
+              <string>PDF出力後に保存先を開く</string>
+             </property>
+            </widget>
+           </item>
+           <item>
             <widget class="QGroupBox" name="pdfOutputDirectoryGroupBox">
              <property name="title">
               <string>時間割表PDF・給与明細PDFの共通保存先</string>
@@ -2133,6 +2140,13 @@
                </layout>
               </item>
               <item row="2" column="0" colspan="2">
+               <widget class="QCheckBox" name="openAfterGuidancePdfSplitCheckBox">
+                <property name="text">
+                 <string>PDF分割後に保存先を開く</string>
+                </property>
+               </widget>
+              </item>
+              <item row="3" column="0" colspan="2">
                <widget class="QCheckBox" name="guidanceReportPdfRemoveSpacesFromAutoInputCheckBox">
                 <property name="toolTip">
                  <string>スキャン済みPDFへ生徒名・教科を自動入力するとき、半角・全角空白を取り除きます。

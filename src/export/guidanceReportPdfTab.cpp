@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "pdfoutputsettings.h"
 #include "ui_mainwindow.h"
 
 #include <QCoreApplication>
@@ -700,7 +701,8 @@ void MainWindow::advanceGuidanceReportPdfPage()
         return;
     }
 
-    if (!splitAndRenameGuidanceReportPdf())
+    const QStringList savedPaths = splitAndRenameGuidanceReportPdf();
+    if (savedPaths.isEmpty())
     {
         return;
     }
@@ -708,11 +710,13 @@ void MainWindow::advanceGuidanceReportPdfPage()
     // ビューの描画処理も旧文書から切り離し、完了表示前に元PDFを手放す。
     recreateGuidanceReportPdfDocument();
 
-    QMessageBox::information(
-        this,
-        "指導報告書",
-        "PDFの分割と名前変更が完了しました。");
+    if (!PdfOutputSettings::openAfterSave(localSettings, PdfOutputSettings::OpenAfterSplit))
+        QMessageBox::information(this, "指導報告書", "PDFの分割と名前変更が完了しました。");
+
     resetGuidanceReportPdfWork();
+    showPdfOutputLocation(savedPaths,
+        QString("指導報告書PDFを%1件出力しました").arg(savedPaths.size()),
+        PdfOutputSettings::OpenAfterSplit);
 }
 
 // 既存ファイルと重複しない指導報告書PDFの保存先を返す
@@ -743,7 +747,7 @@ QString MainWindow::sanitizeGuidanceReportPdfFileName(
 }
 
 // 指導報告書PDFを1ページずつ分割して入力内容で名前を付ける
-bool MainWindow::splitAndRenameGuidanceReportPdf()
+QStringList MainWindow::splitAndRenameGuidanceReportPdf()
 {
     const int pageCount =
         guidanceReportPdfDocument != nullptr
@@ -752,7 +756,7 @@ bool MainWindow::splitAndRenameGuidanceReportPdf()
 
     if (pageCount <= 0 || guidanceReportPdfEntries.size() < pageCount)
     {
-        return false;
+        return {};
     }
 
     QDir outputDirectory(resolvedPdfDirectory(guidanceReportPdfOutputDir));
@@ -763,7 +767,7 @@ bool MainWindow::splitAndRenameGuidanceReportPdf()
             this,
             "保存エラー",
             "指導報告書の保存先を作成できませんでした。");
-        return false;
+        return {};
     }
 
     const QString qpdfPath = QDir(QCoreApplication::applicationDirPath()).filePath(
@@ -775,7 +779,7 @@ bool MainWindow::splitAndRenameGuidanceReportPdf()
             this,
             "qpdfエラー",
             QString("qpdfが見つかりません。\n%1").arg(qpdfPath));
-        return false;
+        return {};
     }
 
     QTemporaryDir temporaryDirectory(
@@ -787,7 +791,7 @@ bool MainWindow::splitAndRenameGuidanceReportPdf()
             this,
             "保存エラー",
             "PDF分割用の一時フォルダを作成できませんでした。");
-        return false;
+        return {};
     }
 
     const QString outputPattern =
@@ -806,7 +810,7 @@ bool MainWindow::splitAndRenameGuidanceReportPdf()
             this,
             "PDF分割エラー",
             QString::fromLocal8Bit(process.readAllStandardError()));
-        return false;
+        return {};
     }
 
     QFileInfoList splitFiles;
@@ -825,7 +829,7 @@ bool MainWindow::splitAndRenameGuidanceReportPdf()
                 "PDF分割エラー",
                 QString("分割後のPDFが見つかりません。\n%1")
                     .arg(splitPath));
-            return false;
+            return {};
         }
 
         splitFiles.append(QFileInfo(splitPath));
@@ -862,12 +866,12 @@ bool MainWindow::splitAndRenameGuidanceReportPdf()
                 "名前変更エラー",
                 QString("PDFの名前を変更できませんでした。\n%1")
                     .arg(destinationPath));
-            return false;
+            return {};
         }
         publishedPaths.append(destinationPath);
     }
 
-    return true;
+    return publishedPaths;
 }
 
 // 指導報告書PDFの作業状態を初期化する

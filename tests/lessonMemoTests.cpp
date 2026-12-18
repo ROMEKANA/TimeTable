@@ -36,6 +36,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -1012,6 +1013,39 @@ void exerciseLocalData(const QString &base)
         widget<QAction>(window, "actionScheduleLoad").trigger();
     }
 
+    // 旧設定から開き、各端末のチェックボックスが独立して保存されることを確認する。
+    const QByteArray masterBeforePdfSettings = read(master);
+    const auto checkPdfSettings = [](MainWindow &window, bool exportEnabled, bool splitEnabled, bool toggleExport)
+    {
+        QTimer::singleShot(0, [=]()
+        {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            check(dialog != nullptr, "open PDF settings");
+            auto &exportBox = widget<QCheckBox>(*dialog, "openAfterPdfExportCheckBox");
+            auto &splitBox = widget<QCheckBox>(*dialog, "openAfterGuidancePdfSplitCheckBox");
+            check(exportBox.isChecked() == exportEnabled && splitBox.isChecked() == splitEnabled,
+                  "PDF options restore independently");
+            if (toggleExport) exportBox.setChecked(false);
+            else splitBox.setChecked(false);
+            widget<QDialogButtonBox>(*dialog, "buttonBox").button(QDialogButtonBox::Save)->click();
+        });
+        widget<QAction>(window, "actionSettings").trigger();
+    };
+    {
+        MainWindow window({}, nullptr, firstRoot);
+        checkPdfSettings(window, true, true, true);
+        const auto options = QJsonDocument::fromJson(read(localSettings)).object();
+        check(options.value("openAfterPdfExport").isBool() && !options.value("openAfterPdfExport").toBool() &&
+              !options.contains("openAfterGuidancePdfSplit"), "only the edited PDF option is stored");
+    }
+    {
+        MainWindow reopened({}, nullptr, firstRoot);
+        checkPdfSettings(reopened, false, true, false);
+        MainWindow secondDevice({}, nullptr, secondRoot);
+        checkPdfSettings(secondDevice, true, true, false);
+    }
+    check(read(master) == masterBeforePdfSettings, "PDF Explorer options never change the shared master file");
+
     put(localState, "broken");
     put(localSettings, "broken");
     {
@@ -1035,6 +1069,56 @@ void exerciseLocalData(const QString &base)
     answerDialog(QMessageBox::Ok);
     check(blocked.close(), "local write failure still permits close");
     check(read(legacyState) == "broken" && read(master) == masterBeforeClose, "failed local save never falls back to shared storage");
+}
+
+// 実際のPDF保存ボタンとファイル選択を通して、保存先とキャンセル時の動作を確認する。
+void exerciseSchedulePdfExport(const QString &base, const QString &weekPath)
+{
+    const QString localRoot = base + "/local";
+    const LocalData local(base, localRoot);
+    QString error;
+    check(local.writeObject("localSettings.json", {{"openAfterPdfExport", false}}, &error),
+          "disable Explorer for the headless PDF export test");
+
+    const QString destination = base + "/PDF 出力, #1";
+    const QString targetPath = destination + "/時間割 (確認).pdf";
+    check(QDir().mkpath(destination), "create non-default PDF destination");
+    MainWindow window(weekPath, nullptr, localRoot);
+    auto &exportButton = widget<QPushButton>(window, "schedulePdfOutputButton");
+    QTimer selectPdf;
+    QObject::connect(&selectPdf, &QTimer::timeout, [&]()
+    {
+        // 旧形式の時間割は一度保存し、次回以降は直接PDFの保存画面に進む。
+        if (auto *confirm = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+        {
+            check(confirm->windowTitle() == "PDF出力前の保存", "confirm save of the legacy schedule");
+            confirm->button(QMessageBox::Yes)->click();
+            return;
+        }
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        check(dialog != nullptr, "open schedule PDF file dialog");
+        selectPdf.stop();
+        dialog->reject();
+    });
+    selectPdf.start(10);
+    exportButton.click();
+    check(QDir(base + "/schedulePDF").entryList({"*.pdf"}, QDir::Files).isEmpty() &&
+          !window.statusBar()->currentMessage().contains("PDFを保存しました"), "cancel does not save or notify");
+
+    QTimer::singleShot(0, [&]()
+    {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        check(dialog && dialog->directory().absolutePath() != destination, "first dialog uses the default directory");
+        dialog->setDirectory(destination);
+        dialog->selectFile(targetPath);
+        static_cast<QDialog *>(dialog)->accept();
+    });
+    exportButton.click();
+    QPdfDocument pdf;
+    check(pdf.load(targetPath) == QPdfDocument::Error::None && pdf.pageCount() > 0 &&
+          window.statusBar()->currentMessage() == "時間割表PDFを保存しました", "PDF saves to the selected path");
+    check(QDir(destination).entryList(QDir::Files | QDir::Hidden) == QStringList{"時間割 (確認).pdf"},
+          "temporary PDF is cleaned up");
 }
 
 // PDFレンダラーの透明部分は白い用紙として明るさを判定する。
@@ -1454,6 +1538,11 @@ int runIsolated(const QStringList &arguments)
     if (arguments.contains("--student-list-print"))
     {
         exerciseStudentListPrint(base, weekPath);
+        return 0;
+    }
+    if (arguments.contains("--pdf-export"))
+    {
+        exerciseSchedulePdfExport(base, weekPath);
         return 0;
     }
     if (arguments.contains("--local-data"))

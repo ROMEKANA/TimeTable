@@ -26,7 +26,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
-#include <QProcess>
+#include "pdfoutputsettings.h"
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStatusBar>
@@ -210,33 +210,13 @@ QString MainWindow::dataFilePath(QString data)
 // 生徒データファイルの場所をエクスプローラーで開く
 void MainWindow::openStudentDataFileLocation()
 {
-    const bool started = QProcess::startDetached(
-        "explorer.exe",
-        {"/select,", QDir::toNativeSeparators(dataFilePath("students"))});
-
-    if (!started)
-    {
-        QMessageBox::warning(
-            this,
-            "フォルダを開けません",
-            "students.json の場所を開けませんでした。");
-    }
+    openInFileExplorer(dataFilePath("students"), true, "students.json の場所を開けませんでした。");
 }
 
 // 講師データファイルの場所をエクスプローラーで開く
 void MainWindow::openTeacherDataFileLocation()
 {
-    const bool started = QProcess::startDetached(
-        "explorer.exe",
-        {"/select,", QDir::toNativeSeparators(dataFilePath("teachers"))});
-
-    if (!started)
-    {
-        QMessageBox::warning(
-            this,
-            "フォルダを開けません",
-            "teachers.json の場所を開けませんでした。");
-    }
+    openInFileExplorer(dataFilePath("teachers"), true, "teachers.json の場所を開けませんでした。");
 }
 
 // マスターJSONを正規化して各設定をメンバーへ読み込む
@@ -1166,6 +1146,8 @@ void MainWindow::showSettingsDialog(int initialTab)
     QJsonObject shown = withPdfDirectories(root);
     shown[EditIdle::EnabledKey] = EditIdle::enabled(localSettings);
     shown[EditIdle::MinutesKey] = EditIdle::minutes(localSettings);
+    for (const char *key : {PdfOutputSettings::OpenAfterExport, PdfOutputSettings::OpenAfterSplit})
+        shown[key] = PdfOutputSettings::openAfterSave(localSettings, key);
 
     SettingsDialog dialog(
         shown,
@@ -1200,7 +1182,9 @@ void MainWindow::showSettingsDialog(int initialTab)
         QMessageBox::warning(this, "保存先の設定", "PDFフォルダーは実行フォルダーからの相対パス、またはドライブ名を含む絶対パスで入力してください。");
         return;
     }
-    for (const char *key : {EditIdle::EnabledKey, EditIdle::MinutesKey})
+    // 端末にだけ保存する項目を共有設定の保存対象から外す。
+    for (const char *key : {EditIdle::EnabledKey, EditIdle::MinutesKey,
+                            PdfOutputSettings::OpenAfterExport, PdfOutputSettings::OpenAfterSplit})
     {
         const QJsonValue value = updatedSettings.take(key);
         if (value != shown.value(key)) updatedLocal[key] = value;

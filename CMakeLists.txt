@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.4.02 LANGUAGES CXX)
+project(TimeTable VERSION 0.4.03 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,6 +17,7 @@ qt_standard_project_setup()
 set(TIMETABLE_WINDOW_SOURCES
     src/app/mainwindow.cpp
     src/app/editMode.cpp
+    src/app/fileExplorer.cpp
     src/app/mainwindow.h
     src/app/mainwindow.ui
     src/settings/settingsdialog.cpp
@@ -25,6 +26,7 @@ set(TIMETABLE_WINDOW_SOURCES
     src/settings/editpassword.cpp
     src/settings/editpassword.h
     src/settings/editidle.h
+    src/settings/pdfoutputsettings.h
     src/schedule/scheduleTab.cpp
     src/schedule/scheduleData.cpp
     src/schedule/scheduleStorage.cpp
@@ -69,6 +71,9 @@ function(configure_timetable_window target)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/app;${CMAKE_CURRENT_SOURCE_DIR}/src/settings")
     qt_add_resources(${target} "${target}_manual"
         PREFIX "/manual" BASE "${TIMETABLE_MANUAL_ROOT}" FILES ${TIMETABLE_MANUAL_FILES})
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE shell32 ole32)
+    endif()
 endfunction()
 configure_timetable_window(TimeTable)
 
@@ -80,13 +85,6 @@ target_link_libraries(TimeTable
 		Qt::Pdf
 		Qt::PdfWidgets
 )
-
-if(WIN32)
-    target_link_libraries(TimeTable
-        PRIVATE
-            shell32
-    )
-endif()
 
 qt_add_executable(TimeTableUpdater
     WIN32
@@ -186,23 +184,21 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     qt_add_resources(LessonMemoTests "shared_status_cases" PREFIX "/fixtures" BASE "tests" FILES tests/sharedStatusCases.json)
     qt_add_resources(LessonMemoTests "manual_test_image"
         PREFIX "/manual/images" BASE "tests" FILES tests/manualTestImage.ppm)
-    if(WIN32)
-        target_link_libraries(LessonMemoTests PRIVATE shell32)
-    endif()
     add_test(NAME lesson-memo COMMAND LessonMemoTests)
     add_test(NAME tab-navigation COMMAND LessonMemoTests --tab-navigation --diagnose-tabs)
     add_test(NAME settings COMMAND LessonMemoTests --settings)
     add_test(NAME edit-mode COMMAND LessonMemoTests --edit-mode)
     add_test(NAME student-list-print COMMAND LessonMemoTests --student-list-print)
+    add_test(NAME pdf-export COMMAND LessonMemoTests --pdf-export)
     add_test(NAME local-data COMMAND LessonMemoTests --local-data)
     add_test(NAME manual COMMAND LessonMemoTests --manual)
     add_test(NAME shared-session COMMAND LessonMemoTests --shared-session)
-    set_tests_properties(lesson-memo tab-navigation settings edit-mode student-list-print local-data shared-session manual
+    set_tests_properties(lesson-memo tab-navigation settings edit-mode student-list-print pdf-export local-data shared-session manual
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
         # Windowsのoffscreenプラグインへシステムフォントの場所を渡す。
-        set_property(TEST student-list-print manual APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+        set_property(TEST student-list-print pdf-export manual APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
         add_test(NAME updater-safety COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updaterSafetyTests.ps1")
         add_test(NAME production-deploy COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/productionDeployTests.ps1")
     endif()

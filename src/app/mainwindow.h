@@ -11,6 +11,7 @@
 #include <QDate>
 #include <QMainWindow>
 #include <QPointer>
+#include <functional>
 #include <optional>
 #include <QObject>
 #include <QPersistentModelIndex>
@@ -25,6 +26,7 @@ class QEvent;
 class QJsonObject;
 class QPainter;
 class QPdfDocument;
+class QPrintPreviewDialog;
 class QPrinter;
 class QRectF;
 class QStandardItemModel;
@@ -373,6 +375,10 @@ private:
     bool writeDataFile(const QString &path, const QByteArray &bytes); // 安全に保存し失敗理由を通知する
     QString currentSchedulePath() const; // 開いている時間割の保存先を返す
     bool validateSalarySources(const QString &teacherName, const QDate &month) const; // 給与集計前に破損週と不完全授業を検出する
+    void openInFileExplorer(const QString &path, bool selectFile, const QString &failureMessage);
+    bool showPdfOutputLocation(const QStringList &savedPaths, const QString &message, const char *settingKey);
+    void execPrintPreview(QPrintPreviewDialog &preview, const std::function<void(QPrinter *)> &render);
+    bool renderPdfToFile(QPrinter *printer, const QString &filePath, const std::function<bool(QPrinter *)> &render);
     bool finishPdfExport(const QString &temporaryPath, const QString &filePath, QPrinter *printer); // PDFを検証・退避して保存する
     bool backupCurrentSchedule(); // 未保存の時間割を構造変更前に退避する
     QDate studentScheduleRangeStartDate; // 期間指定出力で確定した開始日をアプリ終了まで保持する
@@ -588,7 +594,7 @@ private:
     void saveGuidanceReportPdfEditor(); // 現在ページの名前と教科を一覧へ反映する
     void showPreviousGuidanceReportPdfPage(); // 編集内容を保持して前ページへ移動する
     void advanceGuidanceReportPdfPage(); // 入力を確認して次ページへ進み、最終ページなら分割する
-    bool splitAndRenameGuidanceReportPdf(); // qpdfでページ分割して入力済みの名前へ順番に変更する
+    QStringList splitAndRenameGuidanceReportPdf(); // 全ページの保存に成功した場合に出力パスを返す
     QString uniqueGuidanceReportPdfPath(const QString &baseName) const; // 同名PDFを避ける連番付き保存先を返す
     QString sanitizeGuidanceReportPdfFileName(const QString &fileName) const; // Windowsで使えないファイル名文字を下線へ置換する
     void resetGuidanceReportPdfWork(); // 完了後に教師選択、入力欄、PDF作業状態を初期化する
