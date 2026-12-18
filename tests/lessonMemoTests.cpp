@@ -725,6 +725,58 @@ void exerciseReportOutput(const QString &base, const QString &weekPath)
     }
 }
 
+// 旧形式の保存結果と、週切り替えを止める競合・容量超過を固定する。
+void exerciseWeekStorage(const QString &base, const QString &weekPath, const QString &nextWeekPath)
+{
+    const QByteArray legacy = R"({"version":1,"monday":"2026-09-07","days":["月"],"periods":["1限目"],
+        "schedule":[[{"teacherName":"T1","lessons":[{"student1Name":"A","student1Grade":"中1","student1Subject":"国語",
+        "student2Name":"A","student2Grade":"中1","student2Subject":"数学","memo":"旧メモ"}]}]],
+        "sentStudents":{"中1":["A"]}})";
+    const QByteArray canonical = R"({"days":["月"],"monday":"2026-09-07","periods":["1限目"],"schedule":[[{"lessons":[[{"maxStudents":0,"studentGrade":"中1","studentName":"A","subject":"国語"},{"maxStudents":0,"studentGrade":"中1","studentName":"A","subject":"数学"}]],"teacherName":"T1"}]],"sentStudents":{"中1":["A"]},"version":5})";
+    const QByteArray extraSlot = R"({"version":5,"monday":"2026-09-14","days":["火"],"periods":["1限目"],
+        "schedule":[[{"teacherName":"T2","lessons":[[{"studentName":"","studentGrade":"","subject":""},
+        {"studentName":"","studentGrade":"","subject":""},{"studentName":"B","studentGrade":"中1","subject":"数学"}]]}]]})";
+    put(weekPath, legacy);
+    put(nextWeekPath, extraSlot);
+    MainWindow window(weekPath, nullptr, base + "/local");
+    auto &table = widget<QTableWidget>(window, "scheduleTable");
+    const auto button = [&window](const char *id) -> QPushButton & { return widget<QPushButton>(window, id); };
+    check(read(weekPath) == legacy, "loading v1 leaves its original bytes intact");
+    button("scheduleEditModeButton").click();
+    button("saveScheduleButton").click();
+    check(read(weekPath) == canonical, "saving v1 produces the established compact v5 bytes");
+
+    const QByteArray external = canonical + "\n";
+    put(weekPath, external);
+    answerDialog(QMessageBox::Cancel);
+    button("nextWeekButton").click();
+    check(table.horizontalHeaderItem(0)->text().contains("9/7") && read(weekPath) == external,
+          "cancel on textual change keeps the active week and external bytes");
+    QTimer::singleShot(0, []()
+    {
+        auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        check(dialog && dialog->button(QMessageBox::Yes), "week switch offers to save");
+        answerDialog(QMessageBox::Ok);
+        dialog->button(QMessageBox::Yes)->click();
+    });
+    button("nextWeekButton").click();
+    check(table.horizontalHeaderItem(0)->text().contains("9/7") && read(weekPath) == external,
+          "save conflict also stops the switch");
+
+    put(weekPath, canonical);
+    answerDialog(QMessageBox::Ok);
+    button("nextWeekButton").click();
+    check(table.horizontalHeaderItem(0)->text().contains("9/7") && read(nextWeekPath) == extraSlot,
+          "nonempty overflow is rejected without truncation or a partial week switch");
+    QByteArray fits = extraSlot;
+    fits.replace("\"studentName\":\"B\",\"studentGrade\":\"中1\",\"subject\":\"数学\"",
+                 "\"studentName\":\"\",\"studentGrade\":\"\",\"subject\":\"\"");
+    put(nextWeekPath, fits);
+    button("nextWeekButton").click();
+    check(table.horizontalHeaderItem(0)->text().contains("9/15") && table.rowCount() == 2 && read(nextWeekPath) == fits,
+          "empty overflow keeps configured capacity and Tuesday keeps its actual calendar date");
+}
+
 // 実画面を開かず、タブのクリックとホイールをQtの通常の入力経路へ送る。
 void exerciseTabNavigation(const QString &base, const QString &weekPath)
 {
@@ -1776,6 +1828,11 @@ int runIsolated(const QStringList &arguments)
     if (arguments.contains("--report-output"))
     {
         exerciseReportOutput(base, weekPath);
+        return 0;
+    }
+    if (arguments.contains("--week-storage"))
+    {
+        exerciseWeekStorage(base, weekPath, nextWeekPath);
         return 0;
     }
     if (arguments.contains("--student-list-print"))

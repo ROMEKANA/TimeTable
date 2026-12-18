@@ -177,7 +177,7 @@ bool MainWindow::enterViewMode()
     const auto cellResult = applyScheduleEditor(true);
     if (cellResult == EditorSaveResult::Error) return false;
 
-    if (scheduleMonday.isValid() && scheduleToJson() != scheduleBaseline && !writeScheduleToFile()) return false;
+    if (currentWeek.monday.isValid() && scheduleToJson() != scheduleBaseline && !writeScheduleToFile()) return false;
 
     heldScheduleInput = cellResult == EditorSaveResult::InvalidInput;
     heldTeacherInput = teacherResult == EditorSaveResult::InvalidInput;

@@ -112,7 +112,7 @@ void MainWindow::showSchedulePrintPreview()
         return;
     }
 
-    if (schedule.isEmpty() || periods.isEmpty())
+    if (currentWeek.columns.isEmpty() || currentWeek.periods.isEmpty())
     {
         QMessageBox::warning(
             this,
@@ -271,7 +271,7 @@ void MainWindow::exportSchedulePdf()
         return;
     }
 
-    if (schedule.isEmpty() || periods.isEmpty())
+    if (currentWeek.columns.isEmpty() || currentWeek.periods.isEmpty())
     {
         QMessageBox::warning(
             this,
@@ -290,7 +290,7 @@ void MainWindow::exportSchedulePdf()
     QString filePath = QFileDialog::getSaveFileName(
         this,
         "時間割表PDFを保存",
-        outputDir.filePath(scheduleMonday.toString("yyyy-MM-dd") + "の時間割.pdf"),
+        outputDir.filePath(currentWeek.monday.toString("yyyy-MM-dd") + "の時間割.pdf"),
         "PDF files (*.pdf)");
 
     if (filePath.trimmed().isEmpty())
@@ -409,7 +409,7 @@ void MainWindow::showSelectedCellGuidanceReportPrintPreview()
     const int periodIndex = periodIndexFromTableRow(row);
     const int studentIndex = studentIndexFromTableRow(row);
     const LessonData lesson =
-        schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
+        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
 
     QStringList materialNames;
 
@@ -470,7 +470,7 @@ void MainWindow::printSelectedCellGuidanceReport()
     const int periodIndex = periodIndexFromTableRow(row);
     const int studentIndex = studentIndexFromTableRow(row);
     const LessonData lesson =
-        schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
+        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
 
     QStringList materialNames;
 
@@ -629,14 +629,14 @@ void MainWindow::copySelectedTeacherScheduleToClipboard()
         return;
     }
 
-    if (!scheduleMonday.isValid())
+    if (!currentWeek.monday.isValid())
     {
         QMessageBox::information(this, "講師予定表", "現在の週が設定されていません。");
         return;
     }
 
     const QString teacherName = teachers[teacherIndex].name.trimmed();
-    const QString text = teacherScheduleText(teacherName, scheduleMonday);
+    const QString text = teacherScheduleText(teacherName, currentWeek.monday);
 
     if (text.isEmpty())
     {
@@ -674,7 +674,7 @@ void MainWindow::renderScheduleForPrint(QPrinter *printer)
 
     int longestTimeWidth = 0;
 
-    for (const QString &period : periods)
+    for (const QString &period : currentWeek.periods)
     {
         longestTimeWidth = qMax(
             longestTimeWidth,
@@ -945,7 +945,7 @@ std::optional<MainWindow::StudentSubjectSelection> MainWindow::selectStudentSubj
     auto *materialListWidget = guidanceReport ? new QListWidget(&dialog) : nullptr;
     const QDate defaultStartDate = showDateRange && studentScheduleRangeStartDate.isValid()
         ? studentScheduleRangeStartDate
-        : (scheduleMonday.isValid() ? scheduleMonday : mondayOf(QDate::currentDate()));
+        : (currentWeek.monday.isValid() ? currentWeek.monday : mondayOf(QDate::currentDate()));
     const QDate defaultEndDate = showDateRange && studentScheduleRangeEndDate >= defaultStartDate
         ? studentScheduleRangeEndDate : defaultStartDate.addDays(6);
     QDateEdit startDateEdit(defaultStartDate, &dialog);
@@ -1242,28 +1242,11 @@ bool MainWindow::findNextLessonForStudent(
     for (int weekOffset = 0; weekOffset < 8; ++weekOffset)
     {
         const QDate targetMonday = startMonday.addDays(weekOffset * 7);
-        QVector<QVector<TeacherColumn>> loadedSchedule;
-        QDate fileMonday;
-        QStringList loadedDays = days;
-        QStringList loadedPeriods = periods;
-
-        if (targetMonday == scheduleMonday)
-        {
-            loadedSchedule = schedule;
-            fileMonday = scheduleMonday;
-        }
-        else if (!loadScheduleDataFromFile(
-                     targetMonday,
-                     &fileMonday,
-                     &loadedSchedule,
-                     &loadedDays,
-                     &loadedPeriods))
-        {
-            continue;
-        }
+        const auto loaded = scheduleWeekFor(targetMonday);
+        if (!loaded) continue;
 
         QVector<LessonRecord> entries =
-            scheduleEntriesFor(fileMonday, loadedSchedule, loadedDays, loadedPeriods);
+            scheduleEntriesFor(*loaded);
         std::sort(entries.begin(), entries.end(), lessonRecordLess);
 
         for (const LessonRecord &entry : entries)
@@ -1307,29 +1290,11 @@ QVector<LessonRecord> MainWindow::nextLessonsForStudentOnNextDate(
         return {};
     }
 
-    QVector<QVector<TeacherColumn>> loadedSchedule;
-    QDate fileMonday;
-    QStringList loadedDays = days;
-    QStringList loadedPeriods = periods;
-    const QDate targetMonday = mondayOf(firstNextLesson.date);
-
-    if (targetMonday == scheduleMonday)
-    {
-        loadedSchedule = schedule;
-        fileMonday = scheduleMonday;
-    }
-    else if (!loadScheduleDataFromFile(
-                 targetMonday,
-                 &fileMonday,
-                 &loadedSchedule,
-                 &loadedDays,
-                 &loadedPeriods))
-    {
-        return {};
-    }
+    const auto loaded = scheduleWeekFor(mondayOf(firstNextLesson.date));
+    if (!loaded) return {};
 
     QVector<LessonRecord> entries =
-        scheduleEntriesFor(fileMonday, loadedSchedule, loadedDays, loadedPeriods);
+        scheduleEntriesFor(*loaded);
     std::sort(entries.begin(), entries.end(), lessonRecordLess);
 
     QVector<LessonRecord> nextDateLessons;
@@ -1367,28 +1332,11 @@ bool MainWindow::findNextLessonForStudentSubject(
     for (int weekOffset = 0; weekOffset < 8; ++weekOffset)
     {
         const QDate targetMonday = startMonday.addDays(weekOffset * 7);
-        QVector<QVector<TeacherColumn>> loadedSchedule;
-        QDate fileMonday;
-        QStringList loadedDays = days;
-        QStringList loadedPeriods = periods;
-
-        if (targetMonday == scheduleMonday)
-        {
-            loadedSchedule = schedule;
-            fileMonday = scheduleMonday;
-        }
-        else if (!loadScheduleDataFromFile(
-                     targetMonday,
-                     &fileMonday,
-                     &loadedSchedule,
-                     &loadedDays,
-                     &loadedPeriods))
-        {
-            continue;
-        }
+        const auto loaded = scheduleWeekFor(targetMonday);
+        if (!loaded) continue;
 
         QVector<LessonRecord> entries =
-            scheduleEntriesFor(fileMonday, loadedSchedule, loadedDays, loadedPeriods);
+            scheduleEntriesFor(*loaded);
         std::sort(entries.begin(), entries.end(), lessonRecordLess);
 
         for (const LessonRecord &entry : entries)
@@ -1433,8 +1381,8 @@ QString MainWindow::studentScheduleText(
         grade,
         studentName,
         subjectName,
-        scheduleMonday,
-        scheduleMonday.addDays(6));
+        currentWeek.monday,
+        currentWeek.monday.addDays(6));
 }
 
 // 指定期間の時間割ファイルから生徒予定表の文字列を作る
@@ -1456,32 +1404,11 @@ QString MainWindow::studentScheduleText(
          weekMonday <= endDate;
          weekMonday = weekMonday.addDays(7))
     {
-        QVector<QVector<TeacherColumn>> loadedSchedule;
-        QDate loadedMonday;
-        QStringList loadedDays = days;
-        QStringList loadedPeriods = periods;
-
-        if (weekMonday == scheduleMonday)
-        {
-            loadedSchedule = schedule;
-            loadedMonday = scheduleMonday;
-        }
-        else if (!loadScheduleDataFromFile(
-                     weekMonday,
-                     &loadedMonday,
-                     &loadedSchedule,
-                     &loadedDays,
-                     &loadedPeriods))
-        {
-            continue;
-        }
+        const auto loaded = scheduleWeekFor(weekMonday);
+        if (!loaded) continue;
 
         for (const LessonRecord &entry :
-             scheduleEntriesFor(
-                 loadedMonday,
-                 loadedSchedule,
-                 loadedDays,
-                 loadedPeriods))
+             scheduleEntriesFor(*loaded))
         {
             if (entry.date >= startDate && entry.date <= endDate)
             {
@@ -1531,34 +1458,13 @@ QVector<TeacherScheduleBlock> MainWindow::teacherScheduleBlocks(
     const QDate &date,
     bool includeEmptySlots) const
 {
-    QVector<QVector<TeacherColumn>> loadedSchedule;
-    QDate loadedMonday;
-    QStringList loadedDays = days;
-    QStringList loadedPeriods = periods;
-    const QDate targetMonday = mondayOf(date);
+    if (!date.isValid()) return {};
 
-    if (!date.isValid())
-    {
-        return {};
-    }
-
-    if (targetMonday == scheduleMonday)
-    {
-        loadedSchedule = schedule;
-        loadedMonday = scheduleMonday;
-    }
-    else if (!loadScheduleDataFromFile(
-                 targetMonday,
-                 &loadedMonday,
-                 &loadedSchedule,
-                 &loadedDays,
-                 &loadedPeriods))
-    {
-        return {};
-    }
+    const auto loaded = scheduleWeekFor(mondayOf(date));
+    if (!loaded) return {};
 
     QVector<LessonRecord> entries =
-        scheduleEntriesFor(loadedMonday, loadedSchedule, loadedDays, loadedPeriods);
+        scheduleEntriesFor(*loaded);
     std::sort(entries.begin(), entries.end(), lessonRecordLess);
 
     QVector<LessonRecord> teacherEntries;
@@ -1576,12 +1482,12 @@ QVector<TeacherScheduleBlock> MainWindow::teacherScheduleBlocks(
     if (includeEmptySlots)
     {
         const QStringList calendarDays = {"月", "火", "水", "木", "金", "土", "日"};
-        const int dayIndex = loadedDays.indexOf(calendarDays.value(date.dayOfWeek() - 1));
+        const int dayIndex = loaded->days.indexOf(calendarDays.value(date.dayOfWeek() - 1));
         bool foundTeacherColumn = false;
 
-        if (dayIndex >= 0 && dayIndex < loadedSchedule.size())
+        if (dayIndex >= 0 && dayIndex < loaded->columns.size())
         {
-            const QVector<TeacherColumn> &daySchedule = loadedSchedule[dayIndex];
+            const QVector<TeacherColumn> &daySchedule = loaded->columns[dayIndex];
 
             for (int teacherIndex = 0; teacherIndex < daySchedule.size(); ++teacherIndex)
             {
@@ -1592,12 +1498,12 @@ QVector<TeacherScheduleBlock> MainWindow::teacherScheduleBlocks(
 
                 foundTeacherColumn = true;
 
-                for (int periodIndex = 0; periodIndex < loadedPeriods.size(); ++periodIndex)
+                for (int periodIndex = 0; periodIndex < loaded->periods.size(); ++periodIndex)
                 {
                     TeacherScheduleBlock block;
                     block.date = date;
-                    block.day = loadedDays.value(dayIndex);
-                    block.period = loadedPeriods.value(periodIndex);
+                    block.day = loaded->days.value(dayIndex);
+                    block.period = loaded->periods.value(periodIndex);
                     block.teacherIndex = teacherIndex;
                     block.periodIndex = periodIndex;
 
@@ -1617,12 +1523,12 @@ QVector<TeacherScheduleBlock> MainWindow::teacherScheduleBlocks(
 
         if (!foundTeacherColumn)
         {
-            for (int periodIndex = 0; periodIndex < loadedPeriods.size(); ++periodIndex)
+            for (int periodIndex = 0; periodIndex < loaded->periods.size(); ++periodIndex)
             {
                 TeacherScheduleBlock block;
                 block.date = date;
-                block.day = loadedDays.value(dayIndex);
-                block.period = loadedPeriods.value(periodIndex);
+                block.day = loaded->days.value(dayIndex);
+                block.period = loaded->periods.value(periodIndex);
                 block.periodIndex = periodIndex;
                 blocks.append(block);
             }
@@ -1846,7 +1752,7 @@ int MainWindow::totalScheduleTeacherColumns() const
 {
     int totalTeacherColumns = 0;
 
-    for (const QVector<TeacherColumn> &daySchedule : schedule)
+    for (const QVector<TeacherColumn> &daySchedule : currentWeek.columns)
     {
         totalTeacherColumns += daySchedule.size();
     }
@@ -2063,9 +1969,9 @@ void MainWindow::drawSchedulePrintHeader(
 
     qreal x = area.left() + timeColumnWidth;
 
-    for (int dayIndex = 0; dayIndex < schedule.size(); ++dayIndex)
+    for (int dayIndex = 0; dayIndex < currentWeek.columns.size(); ++dayIndex)
     {
-        const QVector<TeacherColumn> &daySchedule = schedule[dayIndex];
+        const QVector<TeacherColumn> &daySchedule = currentWeek.columns[dayIndex];
 
         if (daySchedule.isEmpty())
         {
@@ -2079,10 +1985,10 @@ void MainWindow::drawSchedulePrintHeader(
             area.top(),
             dayWidth,
             dayHeaderHeight);
-        const QDate date = scheduleMonday.addDays(DataIntegrity::calendarDayOffset(days.value(dayIndex)));
+        const QDate date = currentWeek.monday.addDays(DataIntegrity::calendarDayOffset(currentWeek.days.value(dayIndex)));
         const QString dayText = QString("%1\t%2")
                                     .arg(date.toString("M/d"))
-                                    .arg(days.value(dayIndex));
+                                    .arg(currentWeek.days.value(dayIndex));
 
         drawSchedulePrintLines(painter, dayRect, true, true);
         drawSchedulePrintText(
@@ -2131,7 +2037,7 @@ void MainWindow::drawSchedulePrintBody(
     qreal headerHeight,
     qreal studentRowHeight) const
 {
-    for (int periodIndex = 0; periodIndex < periods.size(); ++periodIndex)
+    for (int periodIndex = 0; periodIndex < currentWeek.periods.size(); ++periodIndex)
     {
         const qreal periodTop =
             area.top() +
@@ -2147,7 +2053,7 @@ void MainWindow::drawSchedulePrintBody(
         drawSchedulePrintText(
             painter,
             timeRect.adjusted(3, 2, -3, -2),
-            periods[periodIndex],
+            currentWeek.periods[periodIndex],
             Qt::AlignCenter);
 
         for (int studentIndex = 0;
@@ -2162,9 +2068,9 @@ void MainWindow::drawSchedulePrintBody(
                 periodTop + studentRowHeight * studentIndex;
             qreal x = area.left() + timeColumnWidth;
 
-            for (int dayIndex = 0; dayIndex < schedule.size(); ++dayIndex)
+            for (int dayIndex = 0; dayIndex < currentWeek.columns.size(); ++dayIndex)
             {
-                const QVector<TeacherColumn> &daySchedule = schedule[dayIndex];
+                const QVector<TeacherColumn> &daySchedule = currentWeek.columns[dayIndex];
 
                 for (int teacherIndex = 0;
                      teacherIndex < daySchedule.size();

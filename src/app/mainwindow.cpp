@@ -617,9 +617,9 @@ void MainWindow::refreshAfterMasterDataChanged(
 
     if (scheduleStructureChanged)
     {
-        schedule.resize(days.size());
+        currentWeek.columns.resize(currentWeek.days.size());
 
-        for (QVector<TeacherColumn> &daySchedule : schedule)
+        for (QVector<TeacherColumn> &daySchedule : currentWeek.columns)
         {
             if (daySchedule.isEmpty())
             {
@@ -629,7 +629,7 @@ void MainWindow::refreshAfterMasterDataChanged(
 
             for (TeacherColumn &teacher : daySchedule)
             {
-                teacher.lessons.resize(periods.size());
+                teacher.lessons.resize(currentWeek.periods.size());
 
                 for (QVector<LessonData> &periodLessons : teacher.lessons)
                 {
@@ -686,8 +686,8 @@ void MainWindow::showSettingsDialog(int initialTab)
 
     SettingsDialog dialog(
         shown,
-        days,
-        periods,
+        currentWeek.days,
+        currentWeek.periods,
         !scheduleEditLocked,
         this);
     dialog.setCurrentTab(initialTab);
@@ -729,8 +729,8 @@ void MainWindow::showSettingsDialog(int initialTab)
     const QStringList updatedDays = dialog.days();
     const QStringList updatedPeriods = dialog.periods();
     const bool scheduleStructureChanged =
-        updatedDays != days ||
-        updatedPeriods != periods ||
+        updatedDays != currentWeek.days ||
+        updatedPeriods != currentWeek.periods ||
         updatedSettings.value(ScheduleCapacity::Key)
                 .toInt(MaxStudentPerTeacher) != MaxStudentPerTeacher;
     const bool masterListsChanged =
@@ -770,7 +770,7 @@ void MainWindow::showSettingsDialog(int initialTab)
         return;
     }
 
-    QVector<QVector<TeacherColumn>> migratedSchedule = schedule;
+    QVector<QVector<TeacherColumn>> migratedSchedule = currentWeek.columns;
     if (scheduleStructureChanged)
     {
         if (!DataIntegrity::validScheduleDays(updatedDays))
@@ -778,7 +778,7 @@ void MainWindow::showSettingsDialog(int initialTab)
             QMessageBox::warning(this, "設定できません", "曜日は月〜日から1つ以上選択してください。");
             return;
         }
-        if (updatedDays != days && !DataIntegrity::validScheduleDays(days))
+        if (updatedDays != currentWeek.days && !DataIntegrity::validScheduleDays(currentWeek.days))
         {
             QMessageBox::warning(this, "設定できません", "現在の曜日と日付の対応を確認できないため、曜日変更を中止しました。元の時間割を保持します。");
             return;
@@ -791,13 +791,13 @@ void MainWindow::showSettingsDialog(int initialTab)
         const int capacity = updatedSettings.value(ScheduleCapacity::Key).toInt(MaxStudentPerTeacher);
         int removedLessons = 0;
         int removedTeachers = 0;
-        for (int d = 0; d < schedule.size(); ++d)
-            for (const TeacherColumn &teacher : schedule[d])
+        for (int d = 0; d < currentWeek.columns.size(); ++d)
+            for (const TeacherColumn &teacher : currentWeek.columns[d])
             {
-                if (!updatedDays.contains(days.value(d)) && !teacher.teacherName.isEmpty()) ++removedTeachers;
+                if (!updatedDays.contains(currentWeek.days.value(d)) && !teacher.teacherName.isEmpty()) ++removedTeachers;
                 for (int p = 0; p < teacher.lessons.size(); ++p)
                     for (int i = 0; i < teacher.lessons[p].size(); ++i)
-                        if ((!updatedDays.contains(days.value(d)) || !updatedPeriods.contains(periods.value(p)) || i >= capacity) &&
+                        if ((!updatedDays.contains(currentWeek.days.value(d)) || !updatedPeriods.contains(currentWeek.periods.value(p)) || i >= capacity) &&
                             !lessonDataIsEmpty(teacher.lessons[p][i])) ++removedLessons;
             }
         if ((removedLessons > 0 || removedTeachers > 0) && QMessageBox::question(this, "授業データの削除確認",
@@ -807,17 +807,17 @@ void MainWindow::showSettingsDialog(int initialTab)
         migratedSchedule.clear();
         for (int d = 0; d < updatedDays.size(); ++d)
         {
-            const int oldDayIndex = days.indexOf(updatedDays[d]);
+            const int oldDayIndex = currentWeek.days.indexOf(updatedDays[d]);
             // 列位置ではなく曜日名で照合し、途中の曜日を外しても授業の日付を保つ。
-            QVector<TeacherColumn> columns = oldDayIndex >= 0 && oldDayIndex < schedule.size()
-                ? schedule[oldDayIndex] : QVector<TeacherColumn>{TeacherColumn()};
+            QVector<TeacherColumn> columns = oldDayIndex >= 0 && oldDayIndex < currentWeek.columns.size()
+                ? currentWeek.columns[oldDayIndex] : QVector<TeacherColumn>{TeacherColumn()};
             for (TeacherColumn &teacher : columns)
             {
                 const auto oldLessons = teacher.lessons;
                 teacher.lessons.clear();
                 for (const QString &period : updatedPeriods)
                 {
-                    const int oldIndex = periods.indexOf(period);
+                    const int oldIndex = currentWeek.periods.indexOf(period);
                     QVector<LessonData> lessons = oldIndex >= 0 && oldIndex < oldLessons.size()
                         ? oldLessons[oldIndex] : QVector<LessonData>();
                     lessons.resize(capacity);
@@ -857,9 +857,9 @@ void MainWindow::showSettingsDialog(int initialTab)
     }
 
     const auto sentEntriesBefore = scheduleStructureChanged ? sentStudentScheduleEntries() : QVector<LessonRecord>();
-    schedule = migratedSchedule;
-    days = updatedDays;
-    periods = updatedPeriods;
+    currentWeek.columns = migratedSchedule;
+    currentWeek.days = updatedDays;
+    currentWeek.periods = updatedPeriods;
     if (scheduleStructureChanged) clearChangedStudentSchedules(sentEntriesBefore);
     refreshAfterMasterDataChanged(
         scheduleStructureChanged,
@@ -977,7 +977,7 @@ bool MainWindow::writeDataFile(const QString &path, const QByteArray &bytes)
 // 外部ファイルを開いた場合も元の保存先を維持する。
 QString MainWindow::currentSchedulePath() const
 {
-    return activeSchedulePath.isEmpty() ? scheduleFilePath(scheduleMonday) : activeSchedulePath;
+    return activeSchedulePath.isEmpty() ? scheduleFilePath(currentWeek.monday) : activeSchedulePath;
 }
 
 // 構造変更直前の未保存内容もバックアップへ残す。

@@ -34,12 +34,6 @@ struct LessonRecord
     }
 };
 
-struct TeacherColumn
-{
-    QString teacherName;
-    QVector<QVector<LessonData>> lessons;
-};
-
 // 曜日名の末尾に必要なら「曜日」を補う
 inline QString scheduleDayNameText(const QString &day)
 {

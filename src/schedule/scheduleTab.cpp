@@ -562,7 +562,7 @@ void MainWindow::updateScheduleEditModeUi()
 void MainWindow::updateScheduleCellActions()
 {
     const bool hasCell = isValidCellIndex(selectedRow, selectedColumn);
-    const bool editable = hasCell && !scheduleEditLocked && scheduleMonday.isValid();
+    const bool editable = hasCell && !scheduleEditLocked && currentWeek.monday.isValid();
 
     ui->teacherComboBox->setEnabled(editable);
     ui->student1GradeComboBox->setEnabled(editable);
@@ -622,7 +622,7 @@ bool MainWindow::ensureScheduleEditable(const QString &operationName)
     {
         return false;
     }
-    if (!scheduleMonday.isValid())
+    if (!currentWeek.monday.isValid())
     {
         QMessageBox::warning(this, "時間割を開いてください", "時間割を正常に読み込むか、今週など別の週を開いてから操作してください。");
         return false;
@@ -656,22 +656,22 @@ void MainWindow::renderTable(bool preserveSelection)
     QStringList verticalHeaders;
     int totalColumns = 0;
 
-    for (int dayIndex = 0; dayIndex < schedule.size(); ++dayIndex)
+    for (int dayIndex = 0; dayIndex < currentWeek.columns.size(); ++dayIndex)
     {
-        for (int teacherIndex = 0; teacherIndex < schedule[dayIndex].size(); ++teacherIndex)
+        for (int teacherIndex = 0; teacherIndex < currentWeek.columns[dayIndex].size(); ++teacherIndex)
         {
             QString dayText;
 
             if (teacherIndex == 0)
             {
-                const QDate date = scheduleMonday.addDays(DataIntegrity::calendarDayOffset(days.value(dayIndex)));
+                const QDate date = currentWeek.monday.addDays(DataIntegrity::calendarDayOffset(currentWeek.days.value(dayIndex)));
                 dayText = QString("%1\t%2")
                               .arg(date.toString("M/d"))
-                              .arg(days.value(dayIndex));
+                              .arg(currentWeek.days.value(dayIndex));
             }
 
             const QString teacherName =
-                schedule[dayIndex][teacherIndex].teacherName.trimmed();
+                currentWeek.columns[dayIndex][teacherIndex].teacherName.trimmed();
 
             horizontalHeaders << QString("%1\n%2")
                                      .arg(dayText, teacherName.isEmpty() ? "講師未設定" : teacherName);
@@ -680,7 +680,7 @@ void MainWindow::renderTable(bool preserveSelection)
         }
     }
 
-    for (const QString &period : periods)
+    for (const QString &period : currentWeek.periods)
     {
         verticalHeaders << period;
 
@@ -699,7 +699,7 @@ void MainWindow::renderTable(bool preserveSelection)
     QVariantList dayEndColumns;
     int firstColumn = 0;
 
-    for (const QVector<TeacherColumn> &daySchedule : schedule)
+    for (const QVector<TeacherColumn> &daySchedule : currentWeek.columns)
     {
         firstColumn += daySchedule.size();
 
@@ -832,12 +832,12 @@ void MainWindow::addTeacherColumn()
 
     int dayIndex = dayIndexFromColumn(selectedColumn);
 
-    if (dayIndex < 0 || dayIndex >= schedule.size())
+    if (dayIndex < 0 || dayIndex >= currentWeek.columns.size())
     {
         dayIndex = 0;
     }
 
-    if (dayIndex < 0 || dayIndex >= schedule.size())
+    if (dayIndex < 0 || dayIndex >= currentWeek.columns.size())
     {
         return;
     }
@@ -845,12 +845,12 @@ void MainWindow::addTeacherColumn()
     TeacherColumn newColumn;
     initializeTeacherLessons(newColumn);
 
-    schedule[dayIndex].append(newColumn);
+    currentWeek.columns[dayIndex].append(newColumn);
 
     renderTable();
     clearCellEditHistory();
 
-    const int newColumnIndex = firstColumnOfDay(dayIndex) + schedule[dayIndex].size() - 1;
+    const int newColumnIndex = firstColumnOfDay(dayIndex) + currentWeek.columns[dayIndex].size() - 1;
 
     loadCell(oldRow, newColumnIndex);
 }
@@ -879,20 +879,20 @@ void MainWindow::removeTeacherColumn()
         return;
     }
 
-    const TeacherColumn &removed = schedule[dayIndex][teacherIndex];
+    const TeacherColumn &removed = currentWeek.columns[dayIndex][teacherIndex];
     int lessonCount = 0;
     for (const auto &period : removed.lessons)
         for (const LessonData &lesson : period) if (!lessonDataIsEmpty(lesson)) ++lessonCount;
     if (QMessageBox::question(this, "講師列の削除",
             QString("%1・%2 の列と授業 %3 件を削除します。続けますか？")
-                .arg(days.value(dayIndex), removed.teacherName).arg(lessonCount),
+                .arg(currentWeek.days.value(dayIndex), removed.teacherName).arg(lessonCount),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
         !backupCurrentSchedule()) return;
 
     const auto before = sentStudentScheduleEntries();
-    if (schedule[dayIndex].size() <= 1)
+    if (currentWeek.columns[dayIndex].size() <= 1)
     {
-        TeacherColumn &teacher = schedule[dayIndex][0];
+        TeacherColumn &teacher = currentWeek.columns[dayIndex][0];
         teacher.teacherName.clear();
         initializeTeacherLessons(teacher);
 
@@ -907,7 +907,7 @@ void MainWindow::removeTeacherColumn()
         return;
     }
 
-    schedule[dayIndex].removeAt(teacherIndex);
+    currentWeek.columns[dayIndex].removeAt(teacherIndex);
 
     clearChangedStudentSchedules(before);
     renderTable();
@@ -943,7 +943,7 @@ void MainWindow::renameTeacherColumn()
         return;
     }
 
-    schedule[dayIndex][teacherIndex].teacherName =
+    currentWeek.columns[dayIndex][teacherIndex].teacherName =
         ui->teacherComboBox->currentText().trimmed();
 
     const int newColumn = firstColumnOfDay(dayIndex) + teacherIndex;
@@ -968,16 +968,16 @@ bool MainWindow::isValidCellIndex(int row, int column)
     const int periodIndex = periodIndexFromTableRow(row);
     const int studentIndex = studentIndexFromTableRow(row);
 
-    if (dayIndex < 0 || dayIndex >= schedule.size() ||
-        teacherIndex < 0 || teacherIndex >= schedule[dayIndex].size() ||
-        periodIndex < 0 || periodIndex >= periods.size() ||
+    if (dayIndex < 0 || dayIndex >= currentWeek.columns.size() ||
+        teacherIndex < 0 || teacherIndex >= currentWeek.columns[dayIndex].size() ||
+        periodIndex < 0 || periodIndex >= currentWeek.periods.size() ||
         studentIndex < 0 || studentIndex >= MaxStudentPerTeacher)
     {
         return false;
     }
 
-    if (periodIndex >= schedule[dayIndex][teacherIndex].lessons.size() ||
-        studentIndex >= schedule[dayIndex][teacherIndex].lessons[periodIndex].size())
+    if (periodIndex >= currentWeek.columns[dayIndex][teacherIndex].lessons.size() ||
+        studentIndex >= currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex].size())
     {
         return false;
     }
@@ -1067,7 +1067,7 @@ void MainWindow::updateSameStudentHighlight()
     if (isValidCellIndex(selectedRow, selectedColumn))
     {
         const LessonData &selectedLesson =
-            schedule[dayIndexFromColumn(selectedColumn)][teacherIndexFromColumn(selectedColumn)]
+            currentWeek.columns[dayIndexFromColumn(selectedColumn)][teacherIndexFromColumn(selectedColumn)]
                 .lessons[periodIndexFromTableRow(selectedRow)][studentIndexFromTableRow(selectedRow)];
 
         // 学年と氏名がそろっていれば、過去の時間割に残る生徒も照合できる。
@@ -1108,7 +1108,7 @@ bool MainWindow::updateCell()
 // 選択中のセルの登録内容を参照する。
 const LessonData &MainWindow::selectedScheduleLesson() const
 {
-    return schedule[dayIndexFromColumn(selectedColumn)][teacherIndexFromColumn(selectedColumn)]
+    return currentWeek.columns[dayIndexFromColumn(selectedColumn)][teacherIndexFromColumn(selectedColumn)]
         .lessons[periodIndexFromTableRow(selectedRow)][studentIndexFromTableRow(selectedRow)];
 }
 
@@ -1132,7 +1132,7 @@ LessonData MainWindow::scheduleLessonFromEditor() const
 MainWindow::EditorSaveResult MainWindow::applyScheduleEditor(bool validateInput)
 {
     if (scheduleEditLocked || !scheduleEditorDirty) return EditorSaveResult::Unchanged;
-    if (!scheduleMonday.isValid() || !isValidCellIndex(selectedRow, selectedColumn))
+    if (!currentWeek.monday.isValid() || !isValidCellIndex(selectedRow, selectedColumn))
         return EditorSaveResult::Unchanged;
 
     const LessonData before = selectedScheduleLesson();
@@ -1233,7 +1233,7 @@ void MainWindow::renderCell(int row, int column)
     if (item != nullptr)
     {
         const LessonData &lesson =
-            schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
+            currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
         item->setText(
             cellTextFromData(lesson));
 
@@ -1281,7 +1281,7 @@ void MainWindow::clearCell()
     const int studentIndex = studentIndexFromTableRow(selectedRow);
 
     const LessonData before =
-        schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
+        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
 
     const LessonData after;
 
@@ -1318,7 +1318,7 @@ void MainWindow::renderEntry()
     const int periodIndex = periodIndexFromTableRow(selectedRow);
     const int studentIndex = studentIndexFromTableRow(selectedRow);
 
-    const TeacherColumn &teacher = schedule[dayIndex][teacherIndex];
+    const TeacherColumn &teacher = currentWeek.columns[dayIndex][teacherIndex];
     const LessonData &lesson = teacher.lessons[periodIndex][studentIndex];
 
     const bool wasLoadingCell = isLoadingCell;
@@ -1408,7 +1408,7 @@ void MainWindow::pasteCell()
 
     if (!updateCell()) return;
     const LessonData before =
-        schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
+        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
 
     if (lessonDataEquals(before, after))
     {
@@ -1430,7 +1430,7 @@ void MainWindow::pasteCell()
     // 直前に切り取った授業を別の講師の同じ日時へ移したときは、通知内容が元に戻る。
     if (sameTimeTeacherMove)
     {
-        sentStudents.add(after.studentGrade, after.studentName);
+        currentWeek.sentStudents.add(after.studentGrade, after.studentName);
         renderStudentScheduleList();
     }
 
@@ -1466,7 +1466,7 @@ void MainWindow::cutCell()
     const qsizetype previousDepth = undoStack.size();
     LessonData cut;
     const bool wasSent = jsonToLesson(lessonToJson(selectedRow, selectedColumn), &cut) &&
-                         sentStudents.contains(cut.studentGrade, cut.studentName);
+                         currentWeek.sentStudents.contains(cut.studentGrade, cut.studentName);
     clearCell();
     if (wasSent && undoStack.size() > previousDepth)
         pendingSentStudentCutDepth = undoStack.size();
@@ -1611,7 +1611,7 @@ bool MainWindow::saveScheduleToFile()
 
 bool MainWindow::writeScheduleToFile()
 {
-    if (!scheduleMonday.isValid())
+    if (!currentWeek.monday.isValid())
     {
         QMessageBox::warning(
             this,
@@ -1626,7 +1626,7 @@ bool MainWindow::writeScheduleToFile()
     pendingSentStudentCutDepth = 0;
 
     statusBar()->showMessage(
-        scheduleMonday.toString("yyyy年M月d日") + "の週を保存しました",
+        currentWeek.monday.toString("yyyy年M月d日") + "の週を保存しました",
         2000);
 
     return true;
@@ -1676,7 +1676,7 @@ void MainWindow::loadScheduleButton()
 // 前週の時間割へ切り替える
 void MainWindow::showLastWeek()
 {
-    switchScheduleWeek(scheduleMonday.addDays(-7));
+    switchScheduleWeek(currentWeek.monday.addDays(-7));
 }
 
 // 今週の時間割へ切り替える
@@ -1688,7 +1688,7 @@ void MainWindow::showThisWeek()
 // 翌週の時間割へ切り替える
 void MainWindow::showNextWeek()
 {
-    switchScheduleWeek(scheduleMonday.addDays(7));
+    switchScheduleWeek(currentWeek.monday.addDays(7));
 }
 
 // 表示中の時間割をその翌週へコピーする
@@ -1701,15 +1701,15 @@ void MainWindow::copyCurrentWeekToNextWeek()
 
     if (!updateCell()) return;
 
-    const QDate nextMonday = scheduleMonday.addDays(7);
+    const QDate nextMonday = currentWeek.monday.addDays(7);
 
-    if (!scheduleMonday.isValid())
+    if (!currentWeek.monday.isValid())
     {
         QMessageBox::warning(this, "コピーできません", "現在の週が設定されていません。");
         return;
     }
 
-    if (scheduleMonday == nextMonday)
+    if (currentWeek.monday == nextMonday)
     {
         statusBar()->showMessage("すでに来週の時間割です", 2000);
         return;
@@ -1732,7 +1732,7 @@ void MainWindow::copyCurrentWeekToNextWeek()
         this,
         "来週にコピー",
         QString("%1 の週の時間割を、翌週 %2 の週にコピーします。\n保存先: %3\n%4")
-            .arg(scheduleMonday.toString("yyyy年M月d日"))
+            .arg(currentWeek.monday.toString("yyyy年M月d日"))
             .arg(nextMonday.toString("yyyy年M月d日"))
             .arg(targetPath)
             .arg(targetExists ? "既存の時間割をバックアップして上書きします。" : "新しいファイルを作成します。"),
@@ -1745,18 +1745,18 @@ void MainWindow::copyCurrentWeekToNextWeek()
     }
 
     if (!backupCurrentSchedule()) return;
-    const QDate oldMonday = scheduleMonday;
+    const QDate oldMonday = currentWeek.monday;
     const QString oldPath = activeSchedulePath;
-    const auto oldSentStudents = sentStudents;
-    scheduleMonday = nextMonday;
+    const auto oldSentStudents = currentWeek.sentStudents;
+    currentWeek.monday = nextMonday;
     activeSchedulePath = targetPath;
-    sentStudents = {};
+    currentWeek.sentStudents = {};
 
     if (!saveScheduleToFile())
     {
-        scheduleMonday = oldMonday;
+        currentWeek.monday = oldMonday;
         activeSchedulePath = oldPath;
-        sentStudents = oldSentStudents;
+        currentWeek.sentStudents = oldSentStudents;
         return;
     }
 
@@ -1776,7 +1776,7 @@ void MainWindow::copySelectedWeekToCurrentWeek()
 
     if (!updateCell()) return;
 
-    if (!scheduleMonday.isValid())
+    if (!currentWeek.monday.isValid())
     {
         QMessageBox::warning(this, "コピーできません", "現在の週が設定されていません。");
         return;
@@ -1802,23 +1802,14 @@ void MainWindow::copySelectedWeekToCurrentWeek()
     QByteArray sourceBytes;
     if (!readDataFile(fileName, &sourceBytes)) return;
 
-    QDate sourceMonday;
-    QVector<QVector<TeacherColumn>> sourceSchedule;
-    QStringList sourceDays;
-    QStringList sourcePeriods;
-
-    if (!jsonToScheduleData(
-            QString::fromUtf8(sourceBytes),
-            &sourceMonday,
-            &sourceSchedule,
-            &sourceDays,
-            &sourcePeriods))
+    auto source = jsonToScheduleData(QString::fromUtf8(sourceBytes));
+    if (!source)
     {
         QMessageBox::warning(this, "読み込みエラー", "コピー元の時間割ファイルの形式が正しくありません。");
         return;
     }
 
-    if (sourceMonday == scheduleMonday)
+    if (source->monday == currentWeek.monday)
     {
         statusBar()->showMessage("同じ週の時間割です", 2000);
         return;
@@ -1828,8 +1819,8 @@ void MainWindow::copySelectedWeekToCurrentWeek()
         this,
         "この週にコピー",
         QString("%1 の週の時間割を、今開いている %2 の週にコピーします。")
-            .arg(sourceMonday.toString("yyyy年M月d日"))
-            .arg(scheduleMonday.toString("yyyy年M月d日")),
+            .arg(source->monday.toString("yyyy年M月d日"))
+            .arg(currentWeek.monday.toString("yyyy年M月d日")),
         QMessageBox::Yes | QMessageBox::No,
         QMessageBox::No);
 
@@ -1839,11 +1830,9 @@ void MainWindow::copySelectedWeekToCurrentWeek()
     }
 
     if (!backupCurrentSchedule()) return;
-    const QDate targetMonday = scheduleMonday;
-    applyScheduleHeaders(sourceDays, sourcePeriods);
-    schedule = sourceSchedule;
-    scheduleMonday = targetMonday;
-    sentStudents = {};
+    source->monday = currentWeek.monday;
+    source->sentStudents = {};
+    currentWeek = std::move(*source);
 
     renderTable();
     clearCellEditHistory();

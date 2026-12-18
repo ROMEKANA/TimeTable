@@ -4,7 +4,7 @@
 #include "manualdocument.h"
 #include "dataIntegrity.h"
 #include "localdata.h"
-#include "studentSchedule.h"
+#include "../schedule/scheduleWeek.h"
 #include "studentListPrint.h"
 #include "salaryCalculation.h"
 #include "salarySettings.h"
@@ -140,8 +140,7 @@ private:
     QString previousMainTab;
 
     // master data
-    QStringList days = {"月", "火", "水", "木", "金", "土"};
-    QStringList periods = {"1限目", "2限目", "3限目"};
+    ScheduleWeek currentWeek{{}, {"月", "火", "水", "木", "金", "土"}, {"1限目", "2限目", "3限目"}, {}, {}};
 
     QStringList grades = {"小1", "小2", "小3", "小4", "小5", "小6", "中1", "中2", "中3", "高1", "高2", "高3", "既卒"};
     QStringList genders = {"男性", "女性", "その他"};
@@ -152,7 +151,6 @@ private:
     QVector<GradeStudents> allStudents;
     QVector<TeacherData> teachers;
 
-    QVector<QVector<TeacherColumn>> schedule;
 
     QVector<CellEditCommand> undoStack;
     QVector<CellEditCommand> redoStack;
@@ -319,9 +317,7 @@ private:
     QPointer<QObject> editIdleImeEditor;
     Qt::MouseButtons editIdlePressedButtons = Qt::NoButton;
 
-    QDate scheduleMonday;
     QString scheduleBaseline; // 読み込んだ週または最後に保存した週の、画面と同じ形式の内容
-    StudentSchedule::SentStudents sentStudents;
     qsizetype pendingSentStudentCutDepth = 0; // 送信済み授業を講師間で移動するときの切り取り履歴位置。
     QString activeSchedulePath;
     bool lastScheduleLoadCreated = false;
@@ -418,20 +414,18 @@ private:
     QString cellTextFromData(const LessonData &lesson) const; // 授業データからセル表示用テキストを作る
     bool lessonDataIsEmpty(const LessonData &lesson) const; // 授業データが空かどうかを判定する
     QVector<LessonRecord> scheduleEntries() const; // 現在の時間割から空でない授業一覧を作る
-    QVector<LessonRecord> scheduleEntriesFor(const QDate &monday, const QVector<QVector<TeacherColumn>> &scheduleData) const; // 指定週データから授業一覧を作る
-    QVector<LessonRecord> scheduleEntriesFor(const QDate &monday, const QVector<QVector<TeacherColumn>> &scheduleData, const QStringList &scheduleDays, const QStringList &schedulePeriods) const; // 指定週データと見出しから授業一覧を作る
+    QVector<LessonRecord> scheduleEntriesFor(const ScheduleWeek &week) const; // 週データの見出しと授業から授業一覧を作る
 
     QString lessonToJson(const LessonData &lesson) const; // 授業データをコピー用JSONへ変換する
     QString lessonToJson(int row, int column) const; // 指定セルの授業データをコピー用JSONへ変換する
     bool jsonToLesson(const QString &json, LessonData *lesson) const; // コピー用JSONから授業データを復元する
 
     // schedule storage
-    bool jsonToScheduleData(const QString &json, QDate *monday, QVector<QVector<TeacherColumn>> *loadedSchedule, QStringList *loadedDays = nullptr, QStringList *loadedPeriods = nullptr, StudentSchedule::SentStudents *loadedSentStudents = nullptr) const; // 時間割JSONを週情報と時間割データへ変換する
-    bool loadScheduleDataFromFile(const QDate &monday, QDate *fileMonday, QVector<QVector<TeacherColumn>> *loadedSchedule, QStringList *loadedDays = nullptr, QStringList *loadedPeriods = nullptr) const; // 指定週の時間割ファイルを読み込む
-    void applyScheduleHeaders(const QStringList &loadedDays, const QStringList &loadedPeriods); // 読み込んだ曜日と時限の見出しを反映する
+    std::optional<ScheduleWeek> jsonToScheduleData(const QString &json) const; // 週JSONと枠数を検証して読み込む
+    std::optional<ScheduleWeek> scheduleWeekFor(const QDate &monday) const; // 画面を切り替えず指定週のデータを取得する
 
     QString scheduleToJson() const; // 現在の時間割全体を保存用JSONへ変換する
-    void applyLoadedSchedule(const QDate &monday, const QString &path, const QVector<QVector<TeacherColumn>> &loadedSchedule, const QStringList &loadedDays, const QStringList &loadedPeriods, const StudentSchedule::SentStudents &loadedSentStudents); // 読み込んだ週と送信状態をまとめて適用する
+    void applyLoadedSchedule(ScheduleWeek loaded, const QString &path); // 読み込んだ週と送信状態をまとめて適用する
 
     void loadLatestSchedule(); // 起動時に前回または今週の時間割を読み込む
     bool createNewScheduleAfterFailedLoad(const QString &filePath, const QDate &targetMonday); // 読み込めない時間割を退避して同じ週を新規表示する

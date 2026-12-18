@@ -8,7 +8,7 @@
 void MainWindow::initializeTeacherLessons(TeacherColumn &teacher)
 {
     teacher.lessons.clear();
-    teacher.lessons.resize(periods.size());
+    teacher.lessons.resize(currentWeek.periods.size());
 
     for (QVector<LessonData> &periodLessons : teacher.lessons)
     {
@@ -48,14 +48,14 @@ void MainWindow::normalizeTeacherLessonMaxStudents(TeacherColumn &teacher)
 // 曜日ごとに空の講師列を持つ時間割を初期化する
 void MainWindow::initializeTable()
 {
-    schedule.clear();
-    sentStudents = {};
+    currentWeek.columns.clear();
+    currentWeek.sentStudents = {};
 
-    for (int dayIndex = 0; dayIndex < days.size(); ++dayIndex)
+    for (int dayIndex = 0; dayIndex < currentWeek.days.size(); ++dayIndex)
     {
         TeacherColumn emptyColumn;
         initializeTeacherLessons(emptyColumn);
-        schedule.append(QVector<TeacherColumn>{emptyColumn});
+        currentWeek.columns.append(QVector<TeacherColumn>{emptyColumn});
     }
 
     scheduleBaseline = scheduleToJson();
@@ -65,7 +65,7 @@ void MainWindow::initializeTable()
 // 時間割テーブルに必要な総行数を返す
 int MainWindow::tableRowCount() const
 {
-    return periods.size() * MaxStudentPerTeacher;
+    return currentWeek.periods.size() * MaxStudentPerTeacher;
 }
 
 // テーブル行から時限インデックスを求める
@@ -93,7 +93,7 @@ int MainWindow::studentIndexFromTableRow(int tableRow) const
 // 時限と生徒のインデックスからテーブル行を求める
 int MainWindow::tableRowOf(int periodIndex, int studentIndex) const
 {
-    if (periodIndex < 0 || periodIndex >= periods.size() ||
+    if (periodIndex < 0 || periodIndex >= currentWeek.periods.size() ||
         studentIndex < 0 || studentIndex >= MaxStudentPerTeacher)
     {
         return -1;
@@ -108,14 +108,14 @@ int MainWindow::lessonMaxStudentsAt(
     int teacherIndex,
     int periodIndex) const
 {
-    if (dayIndex < 0 || dayIndex >= schedule.size() ||
-        teacherIndex < 0 || teacherIndex >= schedule[dayIndex].size() ||
-        periodIndex < 0 || periodIndex >= periods.size())
+    if (dayIndex < 0 || dayIndex >= currentWeek.columns.size() ||
+        teacherIndex < 0 || teacherIndex >= currentWeek.columns[dayIndex].size() ||
+        periodIndex < 0 || periodIndex >= currentWeek.periods.size())
     {
         return MaxStudentPerTeacher;
     }
 
-    const TeacherColumn &teacher = schedule[dayIndex][teacherIndex];
+    const TeacherColumn &teacher = currentWeek.columns[dayIndex][teacherIndex];
 
     if (periodIndex >= teacher.lessons.size())
     {
@@ -142,9 +142,9 @@ int MainWindow::firstColumnOfDay(int dayIndex) const
 {
     int column = 0;
 
-    for (int i = 0; i < dayIndex && i < schedule.size(); ++i)
+    for (int i = 0; i < dayIndex && i < currentWeek.columns.size(); ++i)
     {
-        column += schedule[i].size();
+        column += currentWeek.columns[i].size();
     }
 
     return column;
@@ -153,12 +153,12 @@ int MainWindow::firstColumnOfDay(int dayIndex) const
 // 指定した曜日の講師列数を返す
 int MainWindow::columnCountOfDay(int dayIndex) const
 {
-    if (dayIndex < 0 || dayIndex >= schedule.size())
+    if (dayIndex < 0 || dayIndex >= currentWeek.columns.size())
     {
         return 0;
     }
 
-    return schedule[dayIndex].size();
+    return currentWeek.columns[dayIndex].size();
 }
 
 // テーブル列から曜日インデックスを求める
@@ -166,9 +166,9 @@ int MainWindow::dayIndexFromColumn(int column) const
 {
     int firstColumn = 0;
 
-    for (int dayIndex = 0; dayIndex < schedule.size(); ++dayIndex)
+    for (int dayIndex = 0; dayIndex < currentWeek.columns.size(); ++dayIndex)
     {
-        const int count = schedule[dayIndex].size();
+        const int count = currentWeek.columns[dayIndex].size();
 
         if (column >= firstColumn && column < firstColumn + count)
         {
@@ -227,47 +227,35 @@ bool MainWindow::lessonDataIsEmpty(const LessonData &lesson) const
 // 現在の時間割を授業記録の一覧に変換する
 QVector<LessonRecord> MainWindow::scheduleEntries() const
 {
-    return scheduleEntriesFor(scheduleMonday, schedule);
+    return scheduleEntriesFor(currentWeek);
 }
 
 // 未送信の生徒しかいない場合は、変更前後の比較を省く。
 QVector<LessonRecord> MainWindow::sentStudentScheduleEntries() const
 {
-    return sentStudents.students().isEmpty() ? QVector<LessonRecord>() : scheduleEntries();
+    return currentWeek.sentStudents.students().isEmpty() ? QVector<LessonRecord>() : scheduleEntries();
 }
 
 // 日付・時限・教科の組み合わせと件数で、通知した授業の増減を比較する。
 void MainWindow::clearChangedStudentSchedules(const QVector<LessonRecord> &before)
 {
-    const auto recipients = sentStudents.students();
+    const auto recipients = currentWeek.sentStudents.students();
     if (recipients.isEmpty()) return;
 
     const auto changed = StudentSchedule::changedRecipients(before, scheduleEntries(), recipients);
-    for (const auto &[grade, name] : changed) sentStudents.remove(grade, name);
+    for (const auto &[grade, name] : changed) currentWeek.sentStudents.remove(grade, name);
 }
 
-// 指定した時間割を現在の曜日・時限で授業記録の一覧に変換する
-QVector<LessonRecord> MainWindow::scheduleEntriesFor(
-    const QDate &monday,
-    const QVector<QVector<TeacherColumn>> &scheduleData) const
-{
-    return scheduleEntriesFor(monday, scheduleData, days, periods);
-}
-
-// 指定した時間割と見出しから授業記録の一覧を作る
-QVector<LessonRecord> MainWindow::scheduleEntriesFor(
-    const QDate &monday,
-    const QVector<QVector<TeacherColumn>> &scheduleData,
-    const QStringList &scheduleDays,
-    const QStringList &schedulePeriods) const
+// 指定した週の曜日と時限に従って、授業記録の一覧へ変換する。
+QVector<LessonRecord> MainWindow::scheduleEntriesFor(const ScheduleWeek &week) const
 {
     QVector<LessonRecord> entries;
 
-    for (int dayIndex = 0; dayIndex < scheduleData.size(); ++dayIndex)
+    for (int dayIndex = 0; dayIndex < week.columns.size(); ++dayIndex)
     {
-        const QVector<TeacherColumn> &daySchedule = scheduleData[dayIndex];
-        const QDate date = monday.addDays(DataIntegrity::calendarDayOffset(scheduleDays.value(dayIndex)));
-        const QString day = scheduleDays.value(dayIndex);
+        const QVector<TeacherColumn> &daySchedule = week.columns[dayIndex];
+        const QDate date = week.monday.addDays(DataIntegrity::calendarDayOffset(week.days.value(dayIndex)));
+        const QString day = week.days.value(dayIndex);
 
         for (int teacherIndex = 0; teacherIndex < daySchedule.size(); ++teacherIndex)
         {
@@ -275,7 +263,7 @@ QVector<LessonRecord> MainWindow::scheduleEntriesFor(
 
             for (int periodIndex = 0;
                  periodIndex < teacher.lessons.size() &&
-                 periodIndex < schedulePeriods.size();
+                 periodIndex < week.periods.size();
                  ++periodIndex)
             {
                 const QVector<LessonData> &periodLessons = teacher.lessons[periodIndex];
@@ -292,7 +280,7 @@ QVector<LessonRecord> MainWindow::scheduleEntriesFor(
                     LessonRecord entry;
                     entry.date = date;
                     entry.day = day;
-                    entry.period = schedulePeriods.value(periodIndex);
+                    entry.period = week.periods.value(periodIndex);
                     entry.teacherName = teacher.teacherName;
                     entry.studentName = lesson.studentName;
                     entry.studentGrade = lesson.studentGrade;
@@ -338,14 +326,14 @@ QString MainWindow::lessonToJson(int row, int column) const
         return QString();
     }
 
-    if (periodIndex >= schedule[dayIndex][teacherIndex].lessons.size() ||
-        studentIndex >= schedule[dayIndex][teacherIndex].lessons[periodIndex].size())
+    if (periodIndex >= currentWeek.columns[dayIndex][teacherIndex].lessons.size() ||
+        studentIndex >= currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex].size())
     {
         return QString();
     }
 
     return lessonToJson(
-        schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex]);
+        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex]);
 }
 
 // クリップボードのJSONを授業データへ変換する

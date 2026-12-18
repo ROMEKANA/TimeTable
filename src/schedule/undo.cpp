@@ -28,13 +28,13 @@ bool MainWindow::setLessonAtCell(int row, int column, const LessonData &lesson)
         return false;
     }
 
-    if (periodIndex >= schedule[dayIndex][teacherIndex].lessons.size() ||
-        studentIndex >= schedule[dayIndex][teacherIndex].lessons[periodIndex].size())
+    if (periodIndex >= currentWeek.columns[dayIndex][teacherIndex].lessons.size() ||
+        studentIndex >= currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex].size())
     {
         return false;
     }
 
-    auto &cell = schedule[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
+    auto &cell = currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
     const bool affectsStudentSchedule = cell.studentGrade != lesson.studentGrade ||
         cell.studentName != lesson.studentName || cell.subject.trimmed() != lesson.subject.trimmed();
     const auto before = affectsStudentSchedule ? sentStudentScheduleEntries() : QVector<LessonRecord>();
@@ -187,7 +187,7 @@ void MainWindow::updateUndoRedoButtons()
 // 現在の時間割が保存済みファイルと一致するか確認する
 bool MainWindow::scheduleMatchesSavedFile()
 {
-    if (!scheduleMonday.isValid())
+    if (!currentWeek.monday.isValid())
     {
         return true;
     }

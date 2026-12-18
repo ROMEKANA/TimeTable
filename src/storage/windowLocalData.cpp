@@ -111,7 +111,7 @@ bool MainWindow::saveApplicationState()
         QMessageBox::warning(this, "端末設定", "画面状態を読み込めなかったため、今回の画面状態は保存されません。次回起動時に再試行します。");
         return false;
     }
-    const QJsonObject state{{"scheduleMonday", scheduleMonday.toString(Qt::ISODate)},
+    const QJsonObject state{{"scheduleMonday", currentWeek.monday.toString(Qt::ISODate)},
         {"mainTabName", ui->mainTabWidget->currentWidget()->objectName()},
         {"scheduleEditLocked", scheduleEditLocked},
         {"windowGeometry", QString::fromLatin1(saveGeometry().toBase64())}};

@@ -228,35 +228,13 @@ QVector<LessonRecord> MainWindow::guidanceReportLessonsForDate(
         return {};
     }
 
-    const QDate targetMonday = mondayOf(date);
-    QVector<QVector<TeacherColumn>> loadedSchedule;
-    QDate loadedMonday;
-    QStringList loadedDays = days;
-    QStringList loadedPeriods = periods;
-
-    if (targetMonday == scheduleMonday)
-    {
-        loadedSchedule = schedule;
-        loadedMonday = scheduleMonday;
-    }
-    else if (!loadScheduleDataFromFile(
-                 targetMonday,
-                 &loadedMonday,
-                 &loadedSchedule,
-                 &loadedDays,
-                 &loadedPeriods))
-    {
-        return {};
-    }
+    const auto loaded = scheduleWeekFor(mondayOf(date));
+    if (!loaded) return {};
 
     QVector<LessonRecord> result;
 
     for (const LessonRecord &entry :
-         scheduleEntriesFor(
-             loadedMonday,
-             loadedSchedule,
-             loadedDays,
-             loadedPeriods))
+         scheduleEntriesFor(*loaded))
     {
         if (entry.date == date)
         {

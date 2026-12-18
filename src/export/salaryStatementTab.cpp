@@ -63,22 +63,13 @@ std::optional<SalaryCalculation::Days> MainWindow::salaryDaySummaries(const QStr
     QVector<QVector<LessonRecord>> weeks;
     for (QDate week = mondayOf(monthStart); week <= monthEnd; week = week.addDays(7))
     {
-        if (week == scheduleMonday)
-        {
-            weeks.append(scheduleEntries());
-            continue;
-        }
-
-        QVector<QVector<TeacherColumn>> loadedSchedule;
-        QDate loadedMonday;
-        QStringList loadedDays;
-        QStringList loadedPeriods;
-        if (!loadScheduleDataFromFile(week, &loadedMonday, &loadedSchedule, &loadedDays, &loadedPeriods))
+        const auto loaded = scheduleWeekFor(week);
+        if (!loaded)
         {
             if (QFile::exists(scheduleFilePath(week))) return std::nullopt;
             continue;
         }
-        weeks.append(scheduleEntriesFor(loadedMonday, loadedSchedule, loadedDays, loadedPeriods));
+        weeks.append(scheduleEntriesFor(*loaded));
     }
     return SalaryCalculation::summarizeMonth(month, teacherName, weeks);
 }
@@ -507,23 +498,15 @@ bool MainWindow::validateSalarySources(const QString &teacherName, const QDate &
     if (!first.isValid()) return false;
     for (QDate week = mondayOf(first); week <= last; week = week.addDays(7))
     {
-        QVector<QVector<TeacherColumn>> loaded;
-        QDate loadedMonday;
-        QStringList loadedDays = days;
-        QStringList loadedPeriods = periods;
-        if (week == scheduleMonday)
-        {
-            loaded = schedule;
-            loadedMonday = scheduleMonday;
-        }
-        else if (!loadScheduleDataFromFile(week, &loadedMonday, &loaded, &loadedDays, &loadedPeriods))
+        const auto loaded = scheduleWeekFor(week);
+        if (!loaded)
         {
             if (!QFile::exists(scheduleFilePath(week))) continue;
             QMessageBox::warning(const_cast<MainWindow *>(this), "給与集計を中止しました",
                 "読み込めない週があるため集計できません。\n" + scheduleFilePath(week));
             return false;
         }
-        for (const LessonRecord &entry : scheduleEntriesFor(loadedMonday, loaded, loadedDays, loadedPeriods))
+        for (const LessonRecord &entry : scheduleEntriesFor(*loaded))
             if (entry.teacherName == teacherName && entry.date >= first && entry.date <= last &&
                 lessonDataIsIncomplete(entry.studentName, entry.subject))
             {

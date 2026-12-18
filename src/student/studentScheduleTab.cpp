@@ -60,7 +60,7 @@ void MainWindow::setupStudentScheduleTab()
         QList<StudentSchedule::Student> students;
         for (const QModelIndex &index : indexes) students.append(studentAt(index));
         const QString text = studentScheduleTextForEntries(scheduleEntries(), students, {},
-                                                           scheduleMonday, scheduleMonday.addDays(6));
+                                                           currentWeek.monday, currentWeek.monday.addDays(6));
         if (!text.isEmpty()) showStudentScheduleOutput(text, ui->studentScheduleTabOutputTextEdit);
     });
 
@@ -86,21 +86,21 @@ void MainWindow::renderStudentScheduleList()
 
     auto *selection = view->selectionModel();
     const QSignalBlocker blockSelection(selection);
-    const bool validWeek = scheduleMonday.isValid();
+    const bool validWeek = currentWeek.monday.isValid();
     const QString path = validWeek ? currentSchedulePath() : QString();
     QSet<StudentSchedule::Student> previouslySelected;
     StudentSchedule::Student previousCurrent;
-    if (studentScheduleListMonday == scheduleMonday && studentScheduleListPath == path)
+    if (studentScheduleListMonday == currentWeek.monday && studentScheduleListPath == path)
     {
         for (const QModelIndex &index : selection->selectedIndexes())
             previouslySelected.insert(studentAt(index));
         previousCurrent = studentAt(selection->currentIndex());
     }
 
-    studentScheduleListMonday = scheduleMonday;
+    studentScheduleListMonday = currentWeek.monday;
     studentScheduleListPath = path;
     ui->studentScheduleWeekLabel->setText(validWeek
-        ? QString("%1 ～ %2").arg(scheduleMonday.toString("yyyy年M月d日"), scheduleMonday.addDays(6).toString("M月d日"))
+        ? QString("%1 ～ %2").arg(currentWeek.monday.toString("yyyy年M月d日"), currentWeek.monday.addDays(6).toString("M月d日"))
         : QString("時間割が開かれていません"));
     const auto entries = validWeek ? scheduleEntries() : QVector<LessonRecord>();
     QSet<StudentSchedule::Student> studentsWithLessons;
@@ -118,7 +118,7 @@ void MainWindow::renderStudentScheduleList()
         const StudentSchedule::Student student{group.Grade, name};
         const bool hasLessons = studentsWithLessons.contains(student);
         item->setData(QVariant::fromValue(student), studentKeyRole);
-        item->setCheckState(hasLessons && sentStudents.contains(group.Grade, name) ? Qt::Checked : Qt::Unchecked);
+        item->setCheckState(hasLessons && currentWeek.sentStudents.contains(group.Grade, name) ? Qt::Checked : Qt::Unchecked);
         // CheckStateRole で表示し、既定のフラグのままチェック欄からの直接変更を禁止する。
         item->setEnabled(hasLessons);
         item->setSelectable(hasLessons);
@@ -172,8 +172,8 @@ void MainWindow::toggleSelectedStudentSchedulesSent()
     for (const QModelIndex &index : selected)
     {
         const auto [grade, name] = studentAt(index);
-        if (markSent) sentStudents.add(grade, name);
-        else sentStudents.remove(grade, name);
+        if (markSent) currentWeek.sentStudents.add(grade, name);
+        else currentWeek.sentStudents.remove(grade, name);
         view->model()->setData(index, markSent ? Qt::Checked : Qt::Unchecked, Qt::CheckStateRole);
     }
     updateStudentScheduleSelectionUi();

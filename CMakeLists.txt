@@ -208,12 +208,13 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME student-schedule-sending COMMAND LessonMemoTests --student-schedule-sending)
     add_test(NAME salary COMMAND LessonMemoTests --salary)
     add_test(NAME report-output COMMAND LessonMemoTests --report-output)
+    add_test(NAME week-storage COMMAND LessonMemoTests --week-storage)
     add_test(NAME student-list-print COMMAND LessonMemoTests --student-list-print)
     add_test(NAME pdf-export COMMAND LessonMemoTests --pdf-export)
     add_test(NAME local-data COMMAND LessonMemoTests --local-data)
     add_test(NAME manual COMMAND LessonMemoTests --manual)
     add_test(NAME shared-session COMMAND LessonMemoTests --shared-session)
-    set_tests_properties(lesson-memo tab-navigation settings edit-mode student-schedule-sending salary report-output student-list-print pdf-export local-data shared-session manual
+    set_tests_properties(lesson-memo tab-navigation settings edit-mode student-schedule-sending salary report-output week-storage student-list-print pdf-export local-data shared-session manual
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
