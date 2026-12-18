@@ -2125,6 +2125,16 @@
                 </property>
                </widget>
               </item>
+              <item row="4" column="0" colspan="2">
+               <widget class="QCheckBox" name="skipGuidanceReportPdfDiscardConfirmationCheckBox">
+                <property name="toolTip">
+                 <string>PDFを読み込む際、現在の名前・教科の入力内容を破棄する確認を省略します。この端末にのみ適用されます。デフォルト値：オフ</string>
+                </property>
+                <property name="text">
+                 <string>PDF読み込み時の入力破棄確認を省略する</string>
+                </property>
+               </widget>
+              </item>
              </layout>
             </widget>
            </item>

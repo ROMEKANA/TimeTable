@@ -8,6 +8,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDateEdit>
 #include <QDir>
 #include <QDirIterator>
 #include <QDialogButtonBox>
@@ -30,8 +31,10 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPdfDocument>
 #include <QPdfSelection>
+#include <QPdfWriter>
 #include <QPrintPreviewWidget>
 #include <QPrinter>
 #include <QProcess>
@@ -1575,6 +1578,166 @@ void exerciseSchedulePdfExport(const QString &base, const QString &weekPath)
           "temporary PDF is cleaned up");
 }
 
+// 実際の設定画面とPDFタブを通し、既存の入力を破棄する条件を確かめる。
+void exerciseGuidanceReportPdf(const QString &base, const QString &weekPath)
+{
+    const QString master = base + "/data/master.json";
+    put(master, R"({"guidanceReportPdfDir":"scan","scheduleEditConfirmOnUnlock":0})");
+    check(QDir().mkpath(base + "/scan"), "create guidance PDF search directory");
+    const QString latestPath = base + "/scan/latest.pdf";
+    const QString selectedPath = base + "/selected.pdf";
+    const auto writePdf = [](const QString &path, int pages)
+    {
+        QPdfWriter writer(path);
+        QPainter painter(&writer);
+        check(painter.isActive(), "create guidance PDF fixture");
+        for (int page = 1; page < pages; ++page)
+            check(writer.newPage(), "add guidance PDF fixture page");
+    };
+    writePdf(latestPath, 2);
+    writePdf(selectedPath, 1);
+    const QString largePath = base + "/100-pages.pdf";
+    const QString brokenPath = base + "/broken.pdf";
+    writePdf(largePath, 100);
+    put(brokenPath, "invalid PDF");
+
+    const QString key = "skipGuidanceReportPdfDiscardConfirmation";
+    const QString localRoot = base + "/local";
+    const LocalData local(base, localRoot);
+    const QString settingsPath = local.filePath("localSettings.json");
+    const auto setOption = [](MainWindow &window, bool expected, bool desired)
+    {
+        QTimer::singleShot(0, [=]()
+        {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            check(dialog != nullptr, "open guidance PDF settings");
+            auto &box = widget<QCheckBox>(*dialog, "skipGuidanceReportPdfDiscardConfirmationCheckBox");
+            check(box.isChecked() == expected, "guidance discard checkbox reflects the local setting");
+            box.setChecked(desired);
+            widget<QDialogButtonBox>(*dialog, "buttonBox").button(QDialogButtonBox::Save)->click();
+        });
+        widget<QAction>(window, "actionSettings").trigger();
+    };
+    const auto choosePdf = [](MainWindow &window, const QString &path)
+    {
+        QTimer::singleShot(0, [path]()
+        {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            check(dialog != nullptr, "open guidance PDF file dialog");
+            dialog->selectFile(path);
+            static_cast<QDialog *>(dialog)->accept();
+        });
+        widget<QPushButton>(window, "guidanceReportPdfOpenButton").click();
+    };
+    // ファイル選択後に続けて表示されるメッセージにも応答する。
+    const auto expectMessage = [](const QString &title, QMessageBox::StandardButton answer, auto operation)
+    {
+        QTimer timer;
+        QObject::connect(&timer, &QTimer::timeout, [&]()
+        {
+            auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!message) return;
+            check(message->windowTitle() == title && message->button(answer), "expected guidance PDF message");
+            timer.stop();
+            message->button(answer)->click();
+        });
+        timer.start(10);
+        operation();
+        check(!timer.isActive(), "guidance PDF message was shown");
+    };
+
+    // 想定外の確認が出た場合は、CTestのタイムアウトを待たずに失敗させる。
+    QTimer unexpectedDialog;
+    QObject::connect(&unexpectedDialog, &QTimer::timeout, []()
+    {
+        if (const auto *modal = QApplication::activeModalWidget())
+            check(false, qPrintable("unexpected guidance PDF dialog: " + modal->windowTitle()));
+    });
+    unexpectedDialog.start(2000);
+
+    {
+        MainWindow window(weekPath, nullptr, localRoot);
+        check(!QJsonDocument::fromJson(read(settingsPath)).object().contains(key), "legacy local settings omit the option");
+        auto &latest = widget<QPushButton>(window, "guidanceReportPdfLatestButton");
+        auto &page = widget<QLabel>(window, "guidanceReportPdfPageLabel");
+        auto &name = widget<QLineEdit>(window, "guidanceReportPdfStudentEdit");
+        auto &subject = widget<QLineEdit>(window, "guidanceReportPdfSubjectEdit");
+        choosePdf(window, selectedPath);
+        check(page.text().contains("selected.pdf"), "load the chosen guidance PDF");
+        name.setText("手入力の生徒");
+        subject.setText("手入力の教科");
+        const auto hasDraft = [&]()
+        {
+            return name.text() == "手入力の生徒" && subject.text() == "手入力の教科";
+        };
+        expectMessage("PDFの入力を破棄", QMessageBox::No, [&]() { latest.click(); });
+        check(page.text().contains("selected.pdf") && hasDraft(), "missing option still confirms replacement");
+
+        const QByteArray masterBefore = read(master);
+        setOption(window, false, true);
+        check(read(master) == masterBefore, "enabling the guidance discard option preserves shared settings");
+        check(QJsonDocument::fromJson(read(settingsPath)).object().value(key) == QJsonValue(true),
+              "save the enabled option as a local boolean");
+        latest.click();
+        check(page.text().contains("latest.pdf") && name.text().isEmpty() && subject.text().isEmpty(),
+              "latest PDF replaces input immediately after enabling the option");
+        name.setText("手入力の生徒");
+        choosePdf(window, selectedPath);
+        check(page.text().contains("selected.pdf") && name.text().isEmpty(),
+              "chosen PDF also replaces input without confirmation");
+
+        auto &date = widget<QDateEdit>(window, "guidanceReportPdfDateEdit");
+        date.setDate(QDate(2026, 9, 7));
+        auto &teacher = widget<QListWidget>(window, "guidanceReportPdfTeacherList");
+        check(teacher.count() >= 2, "guidance PDF fixture has two teachers");
+        teacher.setCurrentRow(0);
+        name.setText("手入力の生徒");
+        subject.setText("手入力の教科");
+        expectMessage("PDFの入力を破棄", QMessageBox::No, [&]() { teacher.setCurrentRow(1); });
+        check(teacher.currentRow() == 0 && hasDraft(), "teacher change still confirms discard");
+        expectMessage("PDFの入力を破棄", QMessageBox::No, [&]() { date.setDate(QDate(2026, 9, 8)); });
+        check(date.date() == QDate(2026, 9, 7) && hasDraft(), "date change still confirms discard");
+        expectMessage("PDFの入力を破棄", QMessageBox::No, [&]()
+        {
+            check(!window.close() && hasDraft(), "window close still confirms discard");
+        });
+
+        for (const QString &invalidPath : {brokenPath, largePath})
+        {
+            expectMessage("PDF読み込みエラー", QMessageBox::Ok, [&]()
+            {
+                choosePdf(window, invalidPath);
+            });
+            check(page.text().contains("selected.pdf") && hasDraft(), "prevalidation failure preserves both PDF and input");
+        }
+    }
+    {
+        MainWindow reopened(weekPath, nullptr, localRoot);
+        const QByteArray masterBefore = read(master);
+        setOption(reopened, true, false);
+        check(read(master) == masterBefore, "disabling the guidance discard option preserves shared settings");
+        check(QJsonDocument::fromJson(read(settingsPath)).object().value(key) == QJsonValue(false),
+              "save the disabled option as a local boolean");
+        choosePdf(reopened, latestPath);
+        auto &name = widget<QLineEdit>(reopened, "guidanceReportPdfStudentEdit");
+        name.setText("手入力の生徒");
+        expectMessage("PDFの入力を破棄", QMessageBox::No, [&]()
+        {
+            choosePdf(reopened, selectedPath);
+        });
+        check(name.text() == "手入力の生徒", "disabling restores the confirmation immediately");
+    }
+    {
+        MainWindow reopened(weekPath, nullptr, localRoot);
+        setOption(reopened, false, false);
+    }
+    put(settingsPath, QJsonDocument(QJsonObject{{key, "true"}}).toJson());
+    {
+        MainWindow invalid(weekPath, nullptr, localRoot);
+        setOption(invalid, false, false);
+    }
+}
+
 // PDFレンダラーの透明部分は白い用紙として明るさを判定する。
 bool darkOnPaper(QRgb pixel)
 {
@@ -2034,6 +2197,11 @@ int runIsolated(const QStringList &arguments)
         });
         unexpectedDialog.start(2000);
         exerciseLocalData(base);
+        return 0;
+    }
+    if (arguments.contains("--guidance-report-pdf"))
+    {
+        exerciseGuidanceReportPdf(base, weekPath);
         return 0;
     }
 

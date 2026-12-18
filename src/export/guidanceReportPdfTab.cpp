@@ -524,7 +524,14 @@ void MainWindow::loadGuidanceReportPdfFile(const QString &filePath)
         return;
     }
     candidate.close();
-    if (!confirmDiscardGuidanceReportInput()) return;
+
+    // 読み込み候補の事前検証が通った場合に限り、端末設定に従って破棄確認を省略する。
+    if (!localSettings.value(PdfOutputSettings::SkipGuidanceReportDiscardConfirmation).toBool(false) &&
+        !confirmDiscardGuidanceReportInput())
+    {
+        return;
+    }
+
     guidanceReportPdfEntries.clear();
     guidanceReportPdfCurrentPage = -1;
     guidanceReportPdfDocument->close();

@@ -694,6 +694,8 @@ void MainWindow::showSettingsDialog(int initialTab)
     shown[EditIdle::MinutesKey] = EditIdle::minutes(localSettings);
     for (const char *key : {PdfOutputSettings::OpenAfterExport, PdfOutputSettings::OpenAfterSplit})
         shown[key] = PdfOutputSettings::openAfterSave(localSettings, key);
+    shown[PdfOutputSettings::SkipGuidanceReportDiscardConfirmation] =
+        localSettings.value(PdfOutputSettings::SkipGuidanceReportDiscardConfirmation).toBool(false);
 
     SettingsDialog dialog(
         shown,
@@ -730,7 +732,8 @@ void MainWindow::showSettingsDialog(int initialTab)
     }
     // 端末にだけ保存する項目を共有設定の保存対象から外す。
     for (const char *key : {EditIdle::EnabledKey, EditIdle::MinutesKey,
-                            PdfOutputSettings::OpenAfterExport, PdfOutputSettings::OpenAfterSplit})
+                            PdfOutputSettings::OpenAfterExport, PdfOutputSettings::OpenAfterSplit,
+                            PdfOutputSettings::SkipGuidanceReportDiscardConfirmation})
     {
         const QJsonValue value = updatedSettings.take(key);
         if (value != shown.value(key)) updatedLocal[key] = value;

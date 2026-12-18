@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.4.05 LANGUAGES CXX)
+project(TimeTable VERSION 0.4.06 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -223,16 +223,17 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME week-storage COMMAND LessonMemoTests --week-storage)
     add_test(NAME student-list-print COMMAND LessonMemoTests --student-list-print)
     add_test(NAME pdf-export COMMAND LessonMemoTests --pdf-export)
+    add_test(NAME guidance-report-pdf COMMAND LessonMemoTests --guidance-report-pdf)
     add_test(NAME local-data COMMAND LessonMemoTests --local-data)
     add_test(NAME manual COMMAND LessonMemoTests --manual)
     add_test(NAME shared-session COMMAND LessonMemoTests --shared-session)
     add_test(NAME local-launch COMMAND LessonMemoTests --local-launch)
     set_tests_properties(lesson-memo tab-navigation settings edit-mode student-schedule-sending salary report-output week-storage student-list-print pdf-export local-data shared-session manual
-        local-launch PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+        local-launch guidance-report-pdf PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
         # Windowsのoffscreenプラグインへシステムフォントの場所を渡す。
-        set_property(TEST salary report-output student-list-print pdf-export manual APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+        set_property(TEST salary report-output student-list-print pdf-export guidance-report-pdf manual APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
         add_test(NAME updater-safety COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updaterSafetyTests.ps1")
         add_test(NAME production-deploy COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/productionDeployTests.ps1")
     endif()

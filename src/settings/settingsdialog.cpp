@@ -401,6 +401,8 @@ void SettingsDialog::loadSettings()
     ui->guidanceReportTextFontPointSizeSpinBox->setValue(intValue("guidanceReportTextFontPointSize", 9));
     ui->openAfterGuidancePdfSplitCheckBox->setChecked(PdfOutputSettings::openAfterSave(
         sourceSettings, PdfOutputSettings::OpenAfterSplit));
+    ui->skipGuidanceReportPdfDiscardConfirmationCheckBox->setChecked(
+        sourceSettings.value(PdfOutputSettings::SkipGuidanceReportDiscardConfirmation).toBool(false));
     ui->guidanceReportPdfDirLineEdit->setText(textValue("guidanceReportPdfDir", "C:/SCAN"));
     ui->guidanceReportPdfOutputDirLineEdit->setText(textValue("guidanceReportPdfOutputDir", "C:/SCAN/分割後"));
     ui->guidanceReportPdfRemoveSpacesFromAutoInputCheckBox->setChecked(intValue("guidanceReportPdfRemoveSpacesFromAutoInput", 1) != 0);
@@ -522,6 +524,8 @@ void SettingsDialog::collectSettings()
     resultSettings["guidanceReportBoldFontPointSize"] = ui->guidanceReportBoldFontPointSizeSpinBox->value();
     resultSettings["guidanceReportTextFontPointSize"] = ui->guidanceReportTextFontPointSizeSpinBox->value();
     resultSettings[PdfOutputSettings::OpenAfterSplit] = ui->openAfterGuidancePdfSplitCheckBox->isChecked();
+    resultSettings[PdfOutputSettings::SkipGuidanceReportDiscardConfirmation] =
+        ui->skipGuidanceReportPdfDiscardConfirmationCheckBox->isChecked();
     resultSettings["guidanceReportPdfDir"] = ui->guidanceReportPdfDirLineEdit->text().trimmed();
     resultSettings["guidanceReportPdfOutputDir"] = ui->guidanceReportPdfOutputDirLineEdit->text().trimmed();
     resultSettings["guidanceReportPdfRemoveSpacesFromAutoInput"] = ui->guidanceReportPdfRemoveSpacesFromAutoInputCheckBox->isChecked() ? 1 : 0;
