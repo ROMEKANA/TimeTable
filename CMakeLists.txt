@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.4.04 LANGUAGES CXX)
+project(TimeTable VERSION 0.4.05 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,7 +66,7 @@ set(TIMETABLE_WINDOW_SOURCES
     src/schedule/undo.cpp
 )
 
-qt_add_executable(TimeTable WIN32 MACOSX_BUNDLE src/app/main.cpp src/shared/sharedSession.cpp ${TIMETABLE_WINDOW_SOURCES})
+qt_add_executable(TimeTable WIN32 MACOSX_BUNDLE src/app/main.cpp src/app/localLaunch.cpp src/shared/sharedSession.cpp ${TIMETABLE_WINDOW_SOURCES})
 target_compile_definitions(TimeTable PRIVATE TIMETABLE_VERSION="${PROJECT_VERSION}")
 
 # マニュアルの追加・削除をビルド時に検出し、差し替えた本文と画像はrccで再生成する。
@@ -97,6 +97,7 @@ target_link_libraries(TimeTable
 	PRIVATE
 		Qt::Core
 		Qt::Widgets
+		Qt::Network
 		Qt::PrintSupport
 		Qt::Pdf
 		Qt::PdfWidgets
@@ -206,9 +207,9 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME schedule-week COMMAND ScheduleWeekTests)
 
     # 一時フォルダーのデータを使い、時間割と生徒タブのメモ操作を検証する。
-    qt_add_executable(LessonMemoTests tests/lessonMemoTests.cpp src/shared/sharedSession.cpp ${TIMETABLE_WINDOW_SOURCES})
+    qt_add_executable(LessonMemoTests tests/lessonMemoTests.cpp src/app/localLaunch.cpp src/shared/sharedSession.cpp ${TIMETABLE_WINDOW_SOURCES})
     configure_timetable_window(LessonMemoTests)
-    target_link_libraries(LessonMemoTests PRIVATE Qt::Widgets Qt::PrintSupport Qt::Pdf Qt::PdfWidgets)
+    target_link_libraries(LessonMemoTests PRIVATE Qt::Widgets Qt::Network Qt::PrintSupport Qt::Pdf Qt::PdfWidgets)
     qt_add_resources(LessonMemoTests "shared_status_cases" PREFIX "/fixtures" BASE "tests" FILES tests/sharedStatusCases.json)
     qt_add_resources(LessonMemoTests "manual_test_image"
         PREFIX "/manual/images" BASE "tests" FILES tests/manualTestImage.ppm)
@@ -225,8 +226,9 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME local-data COMMAND LessonMemoTests --local-data)
     add_test(NAME manual COMMAND LessonMemoTests --manual)
     add_test(NAME shared-session COMMAND LessonMemoTests --shared-session)
+    add_test(NAME local-launch COMMAND LessonMemoTests --local-launch)
     set_tests_properties(lesson-memo tab-navigation settings edit-mode student-schedule-sending salary report-output week-storage student-list-print pdf-export local-data shared-session manual
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+        local-launch PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
         # Windowsのoffscreenプラグインへシステムフォントの場所を渡す。

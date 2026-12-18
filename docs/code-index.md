@@ -4,7 +4,7 @@
 
 | 機能 | 実装の入口と責務 | CTest |
 |---|---|---|
-| 起動・終了 | [main.cpp](../src/app/main.cpp) が共有セッションを開始。[mainwindow.cpp](../src/app/mainwindow.cpp) が初期化順と終了時の確認を管理 | `shared-session`, `tab-navigation` |
+| 起動・終了 | [main.cpp](../src/app/main.cpp) が [localLaunch.cpp](../src/app/localLaunch.cpp) で既存画面への転送を試み、必要に応じて共有セッションを開始。[mainwindow.cpp](../src/app/mainwindow.cpp) が初期化順と終了時の確認を管理 | `shared-session`, `local-launch`, `tab-navigation` |
 | 時間割・セル編集 | [scheduleTab.cpp](../src/schedule/scheduleTab.cpp) が Qt の入力・選択・セル編集を扱う。[scheduleData.cpp](../src/schedule/scheduleData.cpp) はセルと講師列の対応、授業の表示、送信状態の反映。[undo.cpp](../src/schedule/undo.cpp) はセル履歴と保存確認 | `lesson-memo`, `week-storage`, `edit-mode` |
 | 週データ・保存 | [scheduleWeek.h](../src/schedule/scheduleWeek.h) の `ScheduleWeek` を MainWindow の `currentWeek` が所有する。曜日・時限・講師列・授業・送信済みが一組。[scheduleWeekJson.cpp](../src/schedule/scheduleWeekJson.cpp) は変換と旧形式、[scheduleStorage.cpp](../src/schedule/scheduleStorage.cpp) は読込、復元、適用、週切り替え | `schedule-week`, `week-storage`, `data-integrity` |
 | 生徒・講師・メモ | [studentTab.cpp](../src/student/studentTab.cpp) と [teacherTab.cpp](../src/teacher/teacherTab.cpp) が編集とマスター保存を管理。授業メモは生徒の教科に属し、週と別に保存 | `lesson-memo`, `settings`, `edit-mode` |

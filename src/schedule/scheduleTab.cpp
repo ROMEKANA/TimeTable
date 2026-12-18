@@ -1633,47 +1633,6 @@ bool MainWindow::writeScheduleToFile()
     return true;
 }
 
-// ファイル選択画面から時間割を読み込む
-void MainWindow::loadScheduleButton()
-{
-    if (!confirmSaveScheduleChanges("時間割の読み込み"))
-    {
-        return;
-    }
-
-    if (!confirmClearCellEditHistory("時間割の読み込み"))
-    {
-        return;
-    }
-
-    const QString fileName = QFileDialog::getOpenFileName(
-        this,
-        "時間割を読み込み",
-        lastDialogDirectory("lastScheduleOpenDirectory", schedulesDirPath()),
-        "時間割 (*.schedule)");
-
-    if (fileName.isEmpty())
-    {
-        return;
-    }
-
-    if (heldScheduleInput && !confirmDiscardHeldInput("時間割を読み込み")) return;
-
-    if (!loadScheduleFromFilePath(fileName))
-    {
-        return;
-    }
-    rememberDialogDirectory("lastScheduleOpenDirectory", fileName);
-
-    statusBar()->showMessage(
-        lastScheduleLoadCreated
-            ? "読み込めない時間割をバックアップし、同じ週を新規作成しました"
-        : DataIntegrity::isPathInsideDirectory(fileName, safeStorage.backupDirectory())
-            ? "バックアップを読み込みました。保存すると通常の週ファイルへ復元します"
-            : "時間割を読み込みました",
-        4000);
-}
-
 // 前週の時間割へ切り替える
 void MainWindow::showLastWeek()
 {

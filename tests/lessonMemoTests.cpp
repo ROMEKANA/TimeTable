@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "localLaunch.h"
 #include "sharedSession.h"
 
 #include <QAction>
@@ -74,6 +75,26 @@ struct EditModeTest
     static qint64 lastActivity(const MainWindow &window) { return window.editIdleLastActivity; }
     static bool tracking(const MainWindow &window) { return window.editIdleTimer->isActive(); }
     static bool locked(const MainWindow &window) { return window.scheduleEditLocked; }
+};
+
+struct LocalLaunchTest
+{
+    static QString path(const MainWindow &window) { return window.currentSchedulePath(); }
+    static QString week(const MainWindow &window) { return window.currentWeek.monday.toString(Qt::ISODate); }
+    static QByteArray canonical(const MainWindow &window) { return window.scheduleToJson().toUtf8(); }
+    static void makeHistory(MainWindow &window)
+    {
+        window.undoStack.append(CellEditCommand{});
+        window.redoStack.append(CellEditCommand{});
+        window.scheduleEditConfirmOnHistoryClear = 1;
+    }
+    static bool hasHistory(const MainWindow &window) { return !window.undoStack.isEmpty() || !window.redoStack.isEmpty(); }
+    static void holdInput(MainWindow &window) { window.heldScheduleInput = true; }
+    static bool hasHeldInput(const MainWindow &window) { return window.heldScheduleInput; }
+    static QString lastFolder(const MainWindow &window)
+    {
+        return window.localSettings.value("lastScheduleOpenDirectory").toString();
+    }
 };
 
 // 選択ダイアログに依存せず、帳票が使う集計とPDF保存を組み合わせて確かめる。
@@ -781,6 +802,153 @@ void exerciseWeekStorage(const QString &base, const QString &weekPath, const QSt
     button("nextWeekButton").click();
     check(table.horizontalHeaderItem(0)->text().contains("9/15") && table.rowCount() == 2 && read(nextWeekPath) == fits,
           "empty overflow keeps configured capacity and Tuesday keeps its actual calendar date");
+}
+
+// 別プロセスのクライアントを動かしながら、受信側のGUIイベントを処理する。
+void exerciseLocalLaunch(const QString &base, const QString &weekPath, const QString &nextWeekPath)
+{
+    using Probe = LocalLaunchTest;
+    const QString external = base + "/外部 ファイル/時間割.schedule";
+    put(external, oldSchedule("2026-09-14"));
+    MainWindow window(weekPath, nullptr, base + "/local");
+    put(weekPath, Probe::canonical(window));
+    window.show();
+    auto &tabs = widget<QTabWidget>(window, "mainTabWidget");
+    tabs.setCurrentWidget(&widget<QWidget>(window, "studentTab"));
+
+    LocalLaunch receiver(base);
+    const bool listening = receiver.listen([&](const QString &path) { return window.enqueueExternalLaunch(path); });
+    check(listening, qPrintable("start local launch server: " + receiver.errorString()));
+
+    const auto client = [&](QProcess &process, const QString &root, const QString &path, int retryMs = 0)
+    {
+        process.start(QCoreApplication::applicationFilePath(), {"--launch-probe", root, path, QString::number(retryMs)});
+    };
+    const auto wait = [](QProcess &process, LocalLaunch::ForwardResult result)
+    {
+        QEventLoop loop;
+        QObject::connect(&process, &QProcess::finished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(6000, &loop, &QEventLoop::quit);
+        if (process.state() != QProcess::NotRunning) loop.exec();
+        check(process.state() == QProcess::NotRunning && process.exitStatus() == QProcess::NormalExit &&
+            process.exitCode() == static_cast<int>(result),
+            qPrintable(QString("launch client exit %1, expected %2").arg(process.exitCode()).arg(static_cast<int>(result))));
+    };
+    const auto drain = []
+    {
+        QEventLoop loop;
+        QTimer::singleShot(160, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+
+    QProcess first, second;
+    window.setWindowState(Qt::WindowMaximized | Qt::WindowMinimized);
+    client(first, base + "/.", {});
+    wait(first, LocalLaunch::ForwardResult::Accepted);
+    drain();
+    check(!window.isMinimized() && window.isMaximized() && tabs.currentWidget()->objectName() == "studentTab",
+          "activation restores the maximized window and keeps the current tab");
+
+    QDialog modal(&window);
+    modal.setModal(true);
+    modal.show();
+    client(first, base, external);
+    client(second, base, {});
+    wait(first, LocalLaunch::ForwardResult::Accepted);
+    wait(second, LocalLaunch::ForwardResult::Accepted);
+    drain();
+    check(Probe::path(window) == weekPath && tabs.currentWidget()->objectName() == "studentTab",
+          "requests acknowledged during a dialog wait without changing the view");
+    modal.reject();
+    drain();
+    check(Probe::path(window) == external && Probe::week(window) == "2026-09-14" &&
+          tabs.currentWidget()->objectName() == "scheduleTab" && Probe::lastFolder(window).isEmpty() &&
+          EditModeTest::locked(window), "external load opens the schedule tab in view mode and leaves dialog history alone");
+
+    const QString otherRoot = base + "/別配置";
+    check(QDir().mkpath(otherRoot), "alternate app directory");
+    client(first, otherRoot, weekPath);
+    wait(first, LocalLaunch::ForwardResult::NoListener);
+    check(Probe::path(window) == external, "another install does not forward to this window");
+
+    LocalLaunch delayed(otherRoot);
+    QStringList delayedRequests;
+    client(first, otherRoot, external, 2000);
+    QTimer::singleShot(150, [&] {
+        check(delayed.listen([&](const QString &path) {
+            delayedRequests.append(path);
+            return false;
+        }), "start delayed listener in other install");
+    });
+    wait(first, LocalLaunch::ForwardResult::Failed);
+    check(delayedRequests == QStringList{external}, "a racing launch retries and reports a rejected request as failure");
+
+    // 確認の順番とキャンセル時の状態を確認し、同じファイルも再読み込みする。
+    const auto request = [&](const QString &path, QList<QMessageBox::StandardButton> answers)
+    {
+        QTimer respond;
+        QObject::connect(&respond, &QTimer::timeout, [&] {
+            auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            check(!answers.isEmpty() && dialog->button(answers.first()), "unexpected launch confirmation");
+            dialog->button(answers.takeFirst())->click();
+        });
+        respond.start(10);
+        check(window.enqueueExternalLaunch(path), "queue file load for dialog test");
+        drain();
+        check(answers.isEmpty(), "expected launch confirmations were shown");
+    };
+    request(weekPath, {QMessageBox::Cancel});
+    check(Probe::path(window) == external && read(external) == oldSchedule("2026-09-14"),
+          "cancel preserves the edited view and the file");
+    request(weekPath, {QMessageBox::Yes});
+    check(Probe::path(window) == weekPath && read(external) != oldSchedule("2026-09-14"),
+          "save writes the currently open file before switching");
+
+    Probe::makeHistory(window);
+    request(nextWeekPath, {QMessageBox::No});
+    check(Probe::path(window) == weekPath && Probe::hasHistory(window), "history confirmation can cancel the load");
+    request(weekPath, {QMessageBox::Yes});
+    check(Probe::path(window) == weekPath && !Probe::hasHistory(window), "reopening the same file clears history");
+
+    Probe::holdInput(window);
+    request(nextWeekPath, {QMessageBox::Cancel});
+    check(Probe::path(window) == weekPath && Probe::hasHeldInput(window), "cancel preserves held input");
+    request(nextWeekPath, {QMessageBox::Discard});
+    check(Probe::path(window) == nextWeekPath && !Probe::hasHeldInput(window), "confirmed load clears held input");
+
+    const QString missing = base + "/2026-10-05.schedule";
+    const QString invalid = base + "/invalid.schedule";
+    put(invalid, "broken JSON");
+    request(missing, {QMessageBox::No, QMessageBox::Ok});
+    request(invalid, {QMessageBox::No, QMessageBox::Ok});
+    check(Probe::path(window) == nextWeekPath && !QFile::exists(missing) && read(invalid) == "broken JSON",
+          "missing and invalid files keep the current week and original files");
+
+    const QString backup = base + "/backups/fixture/week.schedule";
+    QByteArray backupBytes = oldSchedule("2026-09-07");
+    backupBytes.replace("T1", "Restored");
+    put(backup, backupBytes);
+    request(backup, {QMessageBox::No});
+    check(Probe::path(window) == weekPath && window.statusBar()->currentMessage().contains("復元"),
+          "backup opening selects the normal week file as the restore target");
+    widget<QPushButton>(window, "saveScheduleButton").click();
+    check(read(weekPath).contains("Restored") && read(backup) == backupBytes &&
+          read(nextWeekPath) == oldSchedule("2026-09-14"), "restore writes the normal week only and preserves unsaved sources");
+
+    put(weekPath, read(weekPath) + "\n");
+    QTimer::singleShot(0, [&] {
+        auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        check(dialog && dialog->button(QMessageBox::Cancel), "close waits for save confirmation");
+        client(first, base, external);
+        wait(first, LocalLaunch::ForwardResult::Failed);
+        dialog->button(QMessageBox::Cancel)->click();
+    });
+    check(!window.close() && window.isVisible(), "launch request does not interrupt a canceled close");
+    client(first, base, {});
+    wait(first, LocalLaunch::ForwardResult::Accepted);
+    drain();
+    check(Probe::path(window) == weekPath, "requests resume after close is canceled");
 }
 
 // 実画面を開かず、タブのクリックとホイールをQtの通常の入力経路へ送る。
@@ -1801,6 +1969,11 @@ int runIsolated(const QStringList &arguments)
         exerciseSharedSession(base, weekPath);
         return 0;
     }
+    if (arguments.contains("--local-launch"))
+    {
+        exerciseLocalLaunch(base, weekPath, nextWeekPath);
+        return 0;
+    }
     if (arguments.contains("--manual"))
     {
         exerciseManual(base, weekPath);
@@ -1891,6 +2064,8 @@ int main(int argc, char **argv)
     QApplication application(argc, argv);
     QStringList arguments = application.arguments();
     arguments.removeFirst();
+    if (arguments.size() == 4 && arguments[0] == "--launch-probe")
+        return static_cast<int>(LocalLaunch(arguments[1]).forward(arguments[2], arguments[3].toInt()));
     if (arguments.contains("--shared-session-probe"))
     {
         QCoreApplication::setApplicationVersion("0.3.50");

@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "localLaunch.h"
 #include "sharedSession.h"
 
 #include <QApplication>
@@ -163,21 +164,53 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationName("TimeTable");
     QCoreApplication::setApplicationVersion(TIMETABLE_VERSION);
     const QString root = QCoreApplication::applicationDirPath();
+    const QString schedulePath = startupScheduleFilePath();
+    LocalLaunch launch(root);
+    const auto forward = [&](int retryMs = 0) {
+        const auto result = launch.forward(schedulePath, retryMs);
+        if (result == LocalLaunch::ForwardResult::Failed)
+            QMessageBox::warning(nullptr, "起動要求を転送できません",
+                "起動済みのTimeTableが要求を受け付けたことを確認できませんでした。"
+                "TimeTableの画面を確認してから、必要に応じてもう一度開いてください。");
+        return result;
+    };
+    const auto firstAttempt = forward();
+    if (firstAttempt != LocalLaunch::ForwardResult::NoListener)
+        return firstAttempt == LocalLaunch::ForwardResult::Accepted ? 0 : 1;
+
     SharedSession::Running session(root);
     QList<SharedSession::Record> blockers;
     QString error;
     while (!session.start(&blockers, &error))
     {
         session.finish();
+        // 相手が共有ロックを取った直後なら、起動拒否を出す前に受け付け開始を待つ。
+        const auto retry = forward(2000);
+        if (retry != LocalLaunch::ForwardResult::NoListener)
+            return retry == LocalLaunch::ForwardResult::Accepted ? 0 : 1;
         if (!confirmSessionRecovery(root, blockers, error)) return 1;
         // 解除できても、利用者データを読む前に通常の取得手順をやり直す。
         error.clear();
     }
-    registerScheduleFileAssociation();
-
     int result = 0;
     {
-        MainWindow w(startupScheduleFilePath());
+        MainWindow *window = nullptr;
+        QStringList startupRequests;
+        // 初期化中にダイアログが開いても、要求は画面の準備が完了するまで保留する。
+        if (!launch.listen([&](const QString &path) {
+            if (window) return window->enqueueExternalLaunch(path);
+            if (startupRequests.size() >= MainWindow::MaxPendingLaunchRequests) return false;
+            startupRequests.append(path);
+            return true;
+        }))
+        {
+            QMessageBox::warning(nullptr, "起動要求を受け付けられません", launch.errorString());
+            return 1;
+        }
+
+        registerScheduleFileAssociation();
+        MainWindow w(schedulePath);
+        window = &w;
         QObject::connect(&w, &MainWindow::closeCancelled, &w, [&session] { session.notifyCloseCancelled(); });
         session.monitor([&w](const QString &heartbeatError, const QList<SharedSession::Record> &newConflicts) {
             if (!heartbeatError.isEmpty())
@@ -187,8 +220,10 @@ int main(int argc, char *argv[])
                                    SharedSession::describe(newConflicts));
         });
         w.show();
+        for (const auto &path : startupRequests) w.enqueueExternalLaunch(path);
         result = QCoreApplication::exec();
         // 保存確認で閉じる操作がキャンセルされた場合は、ここには到達しない。
+        launch.close();
     }
     if (!session.finish())
         QMessageBox::warning(nullptr, "起動状態を解除できません", "起動状態ファイルを削除できませんでした。同期先とREADMEの解除手順を確認してください。");

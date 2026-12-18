@@ -29,6 +29,7 @@
 #include "pdfoutputsettings.h"
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScopedValueRollback>
 #include <QStatusBar>
 #include <QVBoxLayout>
 
@@ -172,6 +173,15 @@ MainWindow::~MainWindow()
 // 未反映・未保存の内容を確認して終了可否を決める
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    // 引き受けた起動要求と内部の読み込みを終えてから、終了時の保存確認に進む。
+    if (closingWindow || handlingExternalLaunch || loadingScheduleFile || !pendingLaunchRequests.isEmpty())
+    {
+        event->ignore();
+        emit closeCancelled();
+        return;
+    }
+    QScopedValueRollback<bool> closing(closingWindow, true);
+
     if ((!guidanceReportPdfSourcePath.isEmpty() && !confirmDiscardGuidanceReportInput()) ||
         !confirmStudentEditorChanges(false) || !confirmTeacherEditorChanges(false) ||
         !confirmSaveScheduleChanges("時間割の保存") ||
@@ -183,6 +193,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
 
     saveApplicationState();
+    closing.commit();
     event->accept();
 }
 

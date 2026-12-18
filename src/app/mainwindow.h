@@ -15,6 +15,7 @@
 #include <QDate>
 #include <QMainWindow>
 #include <QPointer>
+#include <QQueue>
 #include <functional>
 #include <optional>
 #include <QObject>
@@ -122,6 +123,8 @@ public:
     explicit MainWindow(QWidget *parent = nullptr); // メイン画面を生成して各タブを初期化する
     explicit MainWindow(const QString &startupScheduleFilePath, QWidget *parent = nullptr, const QString &localDataRoot = {});
     ~MainWindow() override; // UIリソースを解放する
+    static constexpr int MaxPendingLaunchRequests = 32;
+    bool enqueueExternalLaunch(const QString &filePath);
 
 signals:
     void closeCancelled(); // 保存確認などでウィンドウを閉じられなかったことを通知する
@@ -129,10 +132,16 @@ signals:
 private:
     friend struct EditModeTest;
     friend struct ReportOutputTest;
+    friend struct LocalLaunchTest;
 
     using EditorSaveResult = EditorSave::Result;
 
     Ui::MainWindow *ui;
+    QQueue<QString> pendingLaunchRequests;
+    bool handlingExternalLaunch = false;
+    bool loadingScheduleFile = false;
+    bool closingWindow = false;
+    void processExternalLaunch();
     LocalData localData;
     QJsonObject localSettings;
     bool applicationStateReadable = true;
@@ -428,6 +437,8 @@ private:
     bool createNewScheduleAfterFailedLoad(const QString &filePath, const QDate &targetMonday); // 読み込めない時間割を退避して同じ週を新規表示する
     bool loadScheduleFromFile(const QDate &monday); // 指定週の時間割を画面へ読み込む
     bool loadScheduleFromFilePath(const QString &filePath); // 指定パスの時間割ファイルを画面へ読み込む
+    bool confirmScheduleFileLoad();
+    bool openScheduleFile(const QString &filePath);
 
     void switchScheduleWeek(const QDate &date); // 指定日の週へ時間割を切り替える
 

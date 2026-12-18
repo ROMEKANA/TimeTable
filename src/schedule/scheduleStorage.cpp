@@ -2,12 +2,16 @@
 #include "scheduleWeekJson.h"
 #include "ui_mainwindow.h"
 
-#include <QCoreApplication>
+#include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QScopedValueRollback>
 #include <QStatusBar>
+#include <QThread>
+#include <QTimer>
 
 namespace
 {
@@ -52,16 +56,9 @@ void MainWindow::loadLatestSchedule()
         const QString filePath = startupScheduleFilePath;
         startupScheduleFilePath.clear();
 
-        if (loadScheduleFromFilePath(filePath))
+        if (openScheduleFile(filePath))
         {
             activateMainTab(ui->scheduleTab, "startup-schedule-file");
-            statusBar()->showMessage(
-                lastScheduleLoadCreated
-                    ? "読み込めない時間割をバックアップし、同じ週を新規作成しました"
-                : DataIntegrity::isPathInsideDirectory(filePath, safeStorage.backupDirectory())
-                    ? "バックアップを読み込みました。保存すると通常の週ファイルへ復元します"
-                    : "時間割を読み込みました",
-                4000);
             return;
         }
     }
@@ -157,12 +154,20 @@ bool MainWindow::loadScheduleFromFile(const QDate &monday)
 bool MainWindow::loadScheduleFromFilePath(const QString &filePath)
 {
     lastScheduleLoadCreated = false;
-    QByteArray bytes;
-    if (!readDataFile(filePath, &bytes))
+    const QFileInfo info(filePath);
+    if (!info.isFile())
     {
-        const QString baseName = QFileInfo(filePath).completeBaseName();
-        const QDate inferredMonday = QDate::fromString(baseName.left(10), "yyyy-MM-dd");
-        return createNewScheduleAfterFailedLoad(filePath, inferredMonday);
+        QMessageBox::warning(this, "読み込みエラー", "時間割ファイルが見つかりません。\n" + filePath);
+        return false;
+    }
+
+    QByteArray bytes;
+    QString error;
+    if (!safeStorage.read(filePath, &bytes, &error))
+    {
+        QMessageBox::warning(this, "読み込みエラー", error);
+        const QDate inferredMonday = QDate::fromString(info.completeBaseName().left(10), "yyyy-MM-dd");
+        return QFileInfo(filePath).isFile() && createNewScheduleAfterFailedLoad(filePath, inferredMonday);
     }
 
     auto loaded = ScheduleWeekJson::decode(bytes, MaxStudentPerTeacher);
@@ -172,7 +177,7 @@ bool MainWindow::loadScheduleFromFilePath(const QString &filePath)
         return false;
     }
 
-    const QString absolutePath = QFileInfo(filePath).absoluteFilePath();
+    const QString absolutePath = info.absoluteFilePath();
     QString savePath = absolutePath;
     if (DataIntegrity::isPathInsideDirectory(absolutePath, safeStorage.backupDirectory()))
     {
@@ -187,6 +192,77 @@ bool MainWindow::loadScheduleFromFilePath(const QString &filePath)
 
     applyLoadedSchedule(std::move(*loaded), savePath);
     return true;
+}
+
+// ファイルを指定して表示を差し替える前に、編集中のデータと履歴を確認する。
+bool MainWindow::confirmScheduleFileLoad()
+{
+    return confirmSaveScheduleChanges("時間割の読み込み") &&
+        confirmClearCellEditHistory("時間割の読み込み");
+}
+
+// パスの取得方法にかかわらず、未反映入力の確認から結果表示まで同じ手順で進める。
+bool MainWindow::openScheduleFile(const QString &filePath)
+{
+    if (heldScheduleInput && !confirmDiscardHeldInput("時間割を読み込み")) return false;
+    if (!loadScheduleFromFilePath(filePath)) return false;
+
+    statusBar()->showMessage(
+        lastScheduleLoadCreated
+            ? "読み込めない時間割をバックアップし、同じ週を新規作成しました"
+        : DataIntegrity::isPathInsideDirectory(filePath, safeStorage.backupDirectory())
+            ? "バックアップを読み込みました。保存すると通常の週ファイルへ復元します"
+            : "時間割を読み込みました",
+        4000);
+    return true;
+}
+
+// ファイル選択画面の履歴は、アプリ内の選択で開いたときだけ更新する。
+void MainWindow::loadScheduleButton()
+{
+    if (closingWindow || handlingExternalLaunch || loadingScheduleFile) return;
+    const QScopedValueRollback<bool> loading(loadingScheduleFile, true);
+    if (!confirmScheduleFileLoad()) return;
+
+    const QString filePath = QFileDialog::getOpenFileName(
+        this, "時間割を読み込み",
+        lastDialogDirectory("lastScheduleOpenDirectory", schedulesDirPath()),
+        "時間割 (*.schedule)");
+    if (!filePath.isEmpty() && openScheduleFile(filePath))
+        rememberDialogDirectory("lastScheduleOpenDirectory", filePath);
+}
+
+// IPCの受信処理では、起動要求をキューに積むだけにする。
+bool MainWindow::enqueueExternalLaunch(const QString &filePath)
+{
+    if (closingWindow || pendingLaunchRequests.size() >= MaxPendingLaunchRequests) return false;
+    pendingLaunchRequests.enqueue(filePath);
+    if (pendingLaunchRequests.size() == 1 && !handlingExternalLaunch)
+        QTimer::singleShot(0, this, &MainWindow::processExternalLaunch);
+    return true;
+}
+
+// モーダル画面や確認処理から戻ってから、起動要求を一件ずつ処理する。
+void MainWindow::processExternalLaunch()
+{
+    if (loadingScheduleFile || QApplication::activeModalWidget() || QApplication::activePopupWidget() ||
+        QThread::currentThread()->loopLevel() > 1)
+    {
+        QTimer::singleShot(100, this, &MainWindow::processExternalLaunch);
+        return;
+    }
+
+    const QScopedValueRollback<bool> handling(handlingExternalLaunch, true);
+    const QString filePath = pendingLaunchRequests.dequeue();
+    if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);
+    raise();
+    activateWindow();
+
+    if (!filePath.isEmpty() && confirmScheduleFileLoad() && openScheduleFile(filePath))
+        activateMainTab(ui->scheduleTab, "external-schedule-file");
+
+    if (!pendingLaunchRequests.isEmpty())
+        QTimer::singleShot(0, this, &MainWindow::processExternalLaunch);
 }
 
 // 未保存内容を確認して表示する週を切り替える
