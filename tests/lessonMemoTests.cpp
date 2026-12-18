@@ -56,6 +56,12 @@
 #include <cstdio>
 #include <cstdlib>
 
+// 保存結果の解釈は、選択やイベントが発生する前に検証できる。
+static_assert(EditorSave::actionFor(EditorSave::Result::Unchanged) == EditorSave::Action::Continue);
+static_assert(EditorSave::actionFor(EditorSave::Result::Saved) == EditorSave::Action::Continue);
+static_assert(EditorSave::actionFor(EditorSave::Result::InvalidInput) == EditorSave::Action::HoldDraft);
+static_assert(EditorSave::actionFor(EditorSave::Result::Error) == EditorSave::Action::Abort);
+
 // GUIの待ち時間を使わず、製品と同じタイマー判定に時刻を渡す。
 struct EditModeTest
 {

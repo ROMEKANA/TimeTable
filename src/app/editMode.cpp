@@ -163,25 +163,25 @@ bool MainWindow::enterViewMode()
     const bool hasStudent = newReference && findStudentData(cellInput.studentGrade, cellInput.studentName, nullptr);
     const bool hasSubject = newReference && studentSubjectFor(cellInput.studentGrade, cellInput.studentName, cellInput.subject);
 
-    const auto studentResult = saveStudentFromEditor(true);
-    if (studentResult == EditorSaveResult::Error) return false;
+    const auto studentAction = EditorSave::actionFor(saveStudentFromEditor(true));
+    if (studentAction == EditorSave::Action::Abort) return false;
 
     // 後続の保存が失敗しても、今回失われた参照を再試行時に登録しない。
     invalidatedScheduleDraft = invalidatedScheduleDraft ||
         (hasStudent && !findStudentData(cellInput.studentGrade, cellInput.studentName, nullptr)) ||
         (hasSubject && !studentSubjectFor(cellInput.studentGrade, cellInput.studentName, cellInput.subject));
 
-    const auto teacherResult = saveTeacherFromEditorForRow(loadedTeacherListRow, true);
-    if (teacherResult == EditorSaveResult::Error) return false;
+    const auto teacherAction = EditorSave::actionFor(saveTeacherFromEditorForRow(loadedTeacherListRow, true));
+    if (teacherAction == EditorSave::Action::Abort) return false;
 
-    const auto cellResult = applyScheduleEditor(true);
-    if (cellResult == EditorSaveResult::Error) return false;
+    const auto cellAction = EditorSave::actionFor(applyScheduleEditor(true));
+    if (cellAction == EditorSave::Action::Abort) return false;
 
     if (currentWeek.monday.isValid() && scheduleToJson() != scheduleBaseline && !writeScheduleToFile()) return false;
 
-    heldScheduleInput = cellResult == EditorSaveResult::InvalidInput;
-    heldTeacherInput = teacherResult == EditorSaveResult::InvalidInput;
-    if (studentResult == EditorSaveResult::InvalidInput) holdStudentInput();
+    heldScheduleInput = cellAction == EditorSave::Action::HoldDraft;
+    heldTeacherInput = teacherAction == EditorSave::Action::HoldDraft;
+    if (studentAction == EditorSave::Action::HoldDraft) holdStudentInput();
 
     scheduleEditLocked = true;
     editIdlePressedButtons = Qt::NoButton;

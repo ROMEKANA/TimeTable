@@ -3,6 +3,7 @@
 
 #include "manualdocument.h"
 #include "dataIntegrity.h"
+#include "editorSaveResult.h"
 #include "localdata.h"
 #include "../schedule/scheduleWeek.h"
 #include "studentListPrint.h"
@@ -129,7 +130,7 @@ private:
     friend struct EditModeTest;
     friend struct ReportOutputTest;
 
-    enum class EditorSaveResult { Unchanged, Saved, InvalidInput, Error };
+    using EditorSaveResult = EditorSave::Result;
 
     Ui::MainWindow *ui;
     LocalData localData;
@@ -139,9 +140,10 @@ private:
     bool tabDiagnosticsEnabled = false;
     QString previousMainTab;
 
-    // master data
     ScheduleWeek currentWeek{{}, {"月", "火", "水", "木", "金", "土"}, {"1限目", "2限目", "3限目"}, {}, {}};
+    // 表示中の曜日・時限と授業・送信状態を一組で持つ。
 
+    // master data
     QStringList grades = {"小1", "小2", "小3", "小4", "小5", "小6", "中1", "中2", "中3", "高1", "高2", "高3", "既卒"};
     QStringList genders = {"男性", "女性", "その他"};
     QStringList subjects = {"英語", "数学", "算数", "国語", "理科", "社会"};

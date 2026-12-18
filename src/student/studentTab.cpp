@@ -910,7 +910,7 @@ bool MainWindow::confirmStudentEditorChanges(bool includeHeldInput)
 	if (answer == QMessageBox::Yes)
 	{
 		const auto result = saveStudentFromEditor();
-		return result == EditorSaveResult::Saved || result == EditorSaveResult::Unchanged;
+		return EditorSave::actionFor(result) == EditorSave::Action::Continue;
 	}
 
 	restoreStudentEditor();

@@ -328,7 +328,7 @@ bool MainWindow::confirmTeacherEditorChanges(bool includeHeldInput)
 	if (answer == QMessageBox::Yes)
 	{
 		const auto result = saveTeacherFromEditorForRow(loadedTeacherListRow);
-		return result == EditorSaveResult::Saved || result == EditorSaveResult::Unchanged;
+		return EditorSave::actionFor(result) == EditorSave::Action::Continue;
 	}
 
 	ui->teacherNameInput->setText(loadedTeacher.name);

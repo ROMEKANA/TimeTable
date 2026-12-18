@@ -1103,7 +1103,7 @@ bool MainWindow::updateCell()
 {
     if (isLoadingCell) return true;
     if (!saveLessonMemo()) return false;
-    return applyScheduleEditor() != EditorSaveResult::Error;
+    return EditorSave::actionFor(applyScheduleEditor()) != EditorSave::Action::Abort;
 }
 
 // 選択中のセルの登録内容を参照する。
