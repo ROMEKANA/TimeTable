@@ -6,7 +6,7 @@
 namespace SalaryCalculation
 {
 // 1日の授業、手当、調整額を、給与明細の小計へまとめる。
-int Day::total(const Rates &rates) const
+int Day::total(const TeacherPay::Rates &rates) const
 {
     return oneOnTwoCount * rates.oneOnTwo +
            oneOnOneCount * rates.oneOnOne +
@@ -63,7 +63,7 @@ QVector<TeacherDailyPayData> dailyDefaults(const Days &days, const QString &teac
 }
 
 // 同じ講師・同じ日への調整は最後の入力を採用し、授業のコマ数は集計値を使う。
-Statement makeStatement(Days days, const Rates &rates, const QString &teacherName,
+Statement makeStatement(Days days, const TeacherPay::Rates &rates, const QString &teacherName,
                         const QVector<TeacherDailyPayData> &dailyPays, const QVector<int> &deductions)
 {
     Statement statement;

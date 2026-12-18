@@ -1,4 +1,5 @@
 #include "dataIntegrity.h"
+#include "../teacher/teacherPay.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -178,7 +179,7 @@ bool DataIntegrity::validDocument(const QByteArray &bytes, const QString &kind)
             if (teacherNames.contains(name)) return false;
             teacherNames.insert(name);
             for (const QString &key : {"oneOnTwoRate", "oneOnOneRate", "transportPay", "highSchoolAllowance"})
-                if (teacher.contains(key) && !integer(teacher.value(key), 0, 999999)) return false;
+                if (teacher.contains(key) && !integer(teacher.value(key), 0, TeacherPay::Maximum)) return false;
         }
         return true;
     }

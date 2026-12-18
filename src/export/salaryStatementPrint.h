@@ -10,7 +10,7 @@ class QPrinter;
 namespace SalaryStatementPrint
 {
     void render(QPrinter *printer, QPainter &painter, const QString &teacherName, const QDate &month,
-                const SalaryCalculation::Rates &rates, const SalaryCalculation::Statement &statement,
+                const TeacherPay::Rates &rates, const SalaryCalculation::Statement &statement,
                 const PrintText::Style &style);
 }
 

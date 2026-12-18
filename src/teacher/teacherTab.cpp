@@ -92,6 +92,10 @@ bool MainWindow::saveTeachersToFile()
 // 講師タブの一覧と操作を初期化する
 void MainWindow::setupTeacherTab()
 {
+	for (auto *field : {ui->teacherOneOnTwoRateSpinBox, ui->teacherOneOnOneRateSpinBox,
+		ui->teacherHighSchoolAllowanceSpinBox, ui->teacherTransportPaySpinBox})
+		field->setMaximum(TeacherPay::Maximum);
+
 	ui->teacherListView->setModel(new QStandardItemModel(ui->teacherListView));
 	ui->teacherListView->setEditTriggers(QAbstractItemView::NoEditTriggers);
 
@@ -252,10 +256,10 @@ void MainWindow::clearTeacherEntry()
 	ui->teacherListView->clearSelection();
 	ui->teacherListView->setCurrentIndex(QModelIndex());
 	ui->teacherNameInput->clear();
-	ui->teacherOneOnTwoRateSpinBox->setValue(defaultSalaryOneOnTwoRate);
-	ui->teacherOneOnOneRateSpinBox->setValue(defaultSalaryOneOnOneRate);
-	ui->teacherTransportPaySpinBox->setValue(defaultSalaryTransportPay);
-	ui->teacherHighSchoolAllowanceSpinBox->setValue(defaultSalaryHighSchoolAllowance);
+	ui->teacherOneOnTwoRateSpinBox->setValue(salaryDefaults.oneOnTwo);
+	ui->teacherOneOnOneRateSpinBox->setValue(salaryDefaults.oneOnOne);
+	ui->teacherTransportPaySpinBox->setValue(salaryDefaults.transport);
+	ui->teacherHighSchoolAllowanceSpinBox->setValue(salaryDefaults.highSchool);
 	ui->teacherMemoTextEdit->clear();
 	loadedTeacher = teacherFromEditor();
 }
@@ -479,10 +483,10 @@ void MainWindow::loadTeacher()
 		const TeacherData teacher =
 			jsonToTeacher(
 				value.toObject(),
-				defaultSalaryOneOnTwoRate,
-				defaultSalaryOneOnOneRate,
-				defaultSalaryTransportPay,
-				defaultSalaryHighSchoolAllowance);
+				salaryDefaults.oneOnTwo,
+				salaryDefaults.oneOnOne,
+				salaryDefaults.transport,
+				salaryDefaults.highSchool);
 
 		if (!teacher.name.trimmed().isEmpty())
 		{

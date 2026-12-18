@@ -1,4 +1,6 @@
 #include "settingsdialog.h"
+#include "salarySettings.h"
+#include "scheduleCapacity.h"
 #include "editidle.h"
 #include "pdfoutputsettings.h"
 #include "studentListPrint.h"
@@ -335,7 +337,10 @@ void SettingsDialog::loadSettings()
     ui->manualParagraphSpacingSpinBox->setValue(intValue("manualParagraphSpacing", 8));
     ui->manualMarginSpinBox->setValue(intValue("manualMargin", 16));
 
-    ui->maxStudentPerTeacherSpinBox->setValue(intValue("MaxStudentPerTeacher", 2));
+    auto *capacity = ui->maxStudentPerTeacherSpinBox;
+    capacity->setRange(ScheduleCapacity::Minimum, ScheduleCapacity::Maximum);
+    capacity->setToolTip(capacity->toolTip() + QString("\nデフォルト値: %1").arg(ScheduleCapacity::Default));
+    capacity->setValue(intValue(ScheduleCapacity::Key, ScheduleCapacity::Default));
     ui->cellSectionSizeSpinBox->setValue(intValue("cellSectionSize", 115));
     ui->scheduleDisplayCellHeightSpinBox->setValue(intValue("scheduleDisplayCellHeight", 0));
     ui->scheduleDisplayFontPointSizeSpinBox->setValue(intValue("scheduleDisplayFontPointSize", 12));
@@ -400,10 +405,17 @@ void SettingsDialog::loadSettings()
     ui->guidanceReportPdfOutputDirLineEdit->setText(textValue("guidanceReportPdfOutputDir", "C:/SCAN/分割後"));
     ui->guidanceReportPdfRemoveSpacesFromAutoInputCheckBox->setChecked(intValue("guidanceReportPdfRemoveSpacesFromAutoInput", 1) != 0);
 
-    ui->salaryOneOnTwoRateSpinBox->setValue(intValue("salaryOneOnTwoRate", 2000));
-    ui->salaryOneOnOneRateSpinBox->setValue(intValue("salaryOneOnOneRate", 1000));
-    ui->salaryHighSchoolAllowanceSpinBox->setValue(intValue("salaryHighSchoolAllowance", 500));
-    ui->salaryTransportPaySpinBox->setValue(intValue("salaryTransportPay", 0));
+    const auto salary = SalarySettings::fromSettings(sourceSettings);
+    const auto loadSalaryField = [](QSpinBox *field, int value, int defaultValue)
+    {
+        field->setRange(0, TeacherPay::Maximum);
+        field->setToolTip(field->toolTip() + QString("\nデフォルト値: %1円").arg(defaultValue));
+        field->setValue(value);
+    };
+    loadSalaryField(ui->salaryOneOnTwoRateSpinBox, salary.oneOnTwo, SalarySettings::Defaults.oneOnTwo);
+    loadSalaryField(ui->salaryOneOnOneRateSpinBox, salary.oneOnOne, SalarySettings::Defaults.oneOnOne);
+    loadSalaryField(ui->salaryHighSchoolAllowanceSpinBox, salary.highSchool, SalarySettings::Defaults.highSchool);
+    loadSalaryField(ui->salaryTransportPaySpinBox, salary.transport, SalarySettings::Defaults.transport);
 }
 
 // パスワード方式を有効にするには設定を、解除するには照合を済ませる。
@@ -455,7 +467,7 @@ void SettingsDialog::collectSettings()
     resultSettings["manualParagraphSpacing"] = ui->manualParagraphSpacingSpinBox->value();
     resultSettings["manualMargin"] = ui->manualMarginSpinBox->value();
 
-    resultSettings["MaxStudentPerTeacher"] = ui->maxStudentPerTeacherSpinBox->value();
+    resultSettings[ScheduleCapacity::Key] = ui->maxStudentPerTeacherSpinBox->value();
     resultSettings["cellSectionSize"] = ui->cellSectionSizeSpinBox->value();
     resultSettings["scheduleDisplayCellHeight"] = ui->scheduleDisplayCellHeightSpinBox->value();
     resultSettings["scheduleDisplayFontPointSize"] = ui->scheduleDisplayFontPointSizeSpinBox->value();
@@ -514,10 +526,9 @@ void SettingsDialog::collectSettings()
     resultSettings["guidanceReportPdfOutputDir"] = ui->guidanceReportPdfOutputDirLineEdit->text().trimmed();
     resultSettings["guidanceReportPdfRemoveSpacesFromAutoInput"] = ui->guidanceReportPdfRemoveSpacesFromAutoInputCheckBox->isChecked() ? 1 : 0;
 
-    resultSettings["salaryOneOnTwoRate"] = ui->salaryOneOnTwoRateSpinBox->value();
-    resultSettings["salaryOneOnOneRate"] = ui->salaryOneOnOneRateSpinBox->value();
-    resultSettings["salaryHighSchoolAllowance"] = ui->salaryHighSchoolAllowanceSpinBox->value();
-    resultSettings["salaryTransportPay"] = ui->salaryTransportPaySpinBox->value();
+    SalarySettings::writeSettings(resultSettings, {ui->salaryOneOnTwoRateSpinBox->value(),
+        ui->salaryOneOnOneRateSpinBox->value(), ui->salaryHighSchoolAllowanceSpinBox->value(),
+        ui->salaryTransportPaySpinBox->value()});
 
     for (const ColorField &field : colorFields())
     {

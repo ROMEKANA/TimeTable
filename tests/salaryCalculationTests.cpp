@@ -41,7 +41,7 @@ int main()
     check(defaults.first().lessonCount == 2 && defaults.first().highSchoolStudentCount == 2 &&
           defaults.first().transportPay == 250 && defaults.at(1).transportPay == 0, "defaults count actual workdays");
 
-    const Rates rates{2000, 1000, 500, 250};
+    const TeacherPay::Rates rates{2000, 1000, 500, 250};
     const auto unadjusted = makeStatement(days, rates, "T", {}, {});
     check(unadjusted.grossPay == 4250 && unadjusted.netPay() == 4250, "unadjusted gross and net");
     const auto statement = makeStatement(days, rates, "T",

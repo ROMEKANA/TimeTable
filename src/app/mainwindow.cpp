@@ -247,7 +247,7 @@ void MainWindow::loadMasterData(bool initializeLocalSettings)
     };
 
     cellSectionSize = qMax(40, readInt("cellSectionSize", 115));
-    MaxStudentPerTeacher = qMax(1, readInt("MaxStudentPerTeacher", 2));
+    MaxStudentPerTeacher = qMax(ScheduleCapacity::Minimum, readInt(ScheduleCapacity::Key, ScheduleCapacity::Default));
     scheduleDisplayFontPointSize =
         qBound(6, readInt("scheduleDisplayFontPointSize", scheduleDisplayFontPointSize), 48);
     scheduleDisplayHeaderFontPointSize =
@@ -329,14 +329,7 @@ void MainWindow::loadMasterData(bool initializeLocalSettings)
         qBound(5, readInt("guidanceReportBoldFontPointSize", guidanceReportBoldFontPointSize), 72);
     guidanceReportTextFontPointSize =
         qBound(5, readInt("guidanceReportTextFontPointSize", guidanceReportTextFontPointSize), 72);
-    defaultSalaryOneOnTwoRate =
-        qMax(0, readInt("salaryOneOnTwoRate", defaultSalaryOneOnTwoRate));
-    defaultSalaryOneOnOneRate =
-        qMax(0, readInt("salaryOneOnOneRate", defaultSalaryOneOnOneRate));
-    defaultSalaryHighSchoolAllowance =
-        qMax(0, readInt("salaryHighSchoolAllowance", defaultSalaryHighSchoolAllowance));
-    defaultSalaryTransportPay =
-        qMax(0, readInt("salaryTransportPay", defaultSalaryTransportPay));
+    salaryDefaults = SalarySettings::fromSettings(root, salaryDefaults);
 
     auto readColor = [&root](const QString &key, const QString &defaultValue) -> QString
     {
@@ -526,7 +519,7 @@ void MainWindow::normalizeMasterJson(QJsonObject *root) const
     normalizeColor("manualBackgroundColor", "#ffffff");
 
     normalizeInt("cellSectionSize", cellSectionSize, 40, 2000);
-    normalizeInt("MaxStudentPerTeacher", MaxStudentPerTeacher, 1, 20);
+    normalizeInt(ScheduleCapacity::Key, MaxStudentPerTeacher, ScheduleCapacity::Minimum, ScheduleCapacity::Maximum);
     normalizeDouble("scrollSpeed", scrollSpeed, 0.005, 10.0);
     normalizeInt("scheduleDisplayFontPointSize", scheduleDisplayFontPointSize, 6, 48);
     normalizeInt("scheduleDisplayHeaderFontPointSize", scheduleDisplayHeaderFontPointSize, 6, 48);
@@ -595,10 +588,7 @@ void MainWindow::normalizeMasterJson(QJsonObject *root) const
     normalizeColor("guidanceReportBoldTextColor", guidanceReportBoldTextColor);
     normalizeColor("guidanceReportTextColor", guidanceReportTextColor);
 
-    normalizeInt("salaryOneOnTwoRate", defaultSalaryOneOnTwoRate, 0, 999999);
-    normalizeInt("salaryOneOnOneRate", defaultSalaryOneOnOneRate, 0, 999999);
-    normalizeInt("salaryHighSchoolAllowance", defaultSalaryHighSchoolAllowance, 0, 999999);
-    normalizeInt("salaryTransportPay", defaultSalaryTransportPay, 0, 999999);
+    SalarySettings::writeSettings(*root, SalarySettings::fromSettings(*root, salaryDefaults));
     root->remove("salaryBusinessPay");
     root->remove("scheduleSelectedCellWhiteText");
 }
@@ -741,7 +731,7 @@ void MainWindow::showSettingsDialog(int initialTab)
     const bool scheduleStructureChanged =
         updatedDays != days ||
         updatedPeriods != periods ||
-        updatedSettings.value("MaxStudentPerTeacher")
+        updatedSettings.value(ScheduleCapacity::Key)
                 .toInt(MaxStudentPerTeacher) != MaxStudentPerTeacher;
     const bool masterListsChanged =
         updatedSettings.value("grades") != root.value("grades") ||
@@ -798,7 +788,7 @@ void MainWindow::showSettingsDialog(int initialTab)
             QMessageBox::warning(this, "設定できません", "時限は1件以上必要です。");
             return;
         }
-        const int capacity = updatedSettings.value("MaxStudentPerTeacher").toInt(MaxStudentPerTeacher);
+        const int capacity = updatedSettings.value(ScheduleCapacity::Key).toInt(MaxStudentPerTeacher);
         int removedLessons = 0;
         int removedTeachers = 0;
         for (int d = 0; d < schedule.size(); ++d)

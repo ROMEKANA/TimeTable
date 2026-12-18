@@ -2,6 +2,7 @@
 #define SALARYCALCULATION_H
 
 #include "../schedule/lesson.h"
+#include "../teacher/teacherPay.h"
 
 #include <QMap>
 #include <array>
@@ -18,14 +19,6 @@ struct TeacherDailyPayData
 
 namespace SalaryCalculation
 {
-    struct Rates
-    {
-        int oneOnTwo = 0;
-        int oneOnOne = 0;
-        int highSchool = 0;
-        int transport = 0;
-    };
-
     struct Day
     {
         int oneOnTwoCount = 0;
@@ -34,7 +27,7 @@ namespace SalaryCalculation
         int businessPay = 0;
         int transportPay = 0;
 
-        int total(const Rates &rates) const;
+        int total(const TeacherPay::Rates &rates) const;
     };
 
     using Days = QMap<QDate, Day>;
@@ -51,7 +44,7 @@ namespace SalaryCalculation
 
     Days summarizeMonth(const QDate &month, const QString &teacherName, const QVector<QVector<LessonRecord>> &weeks);
     QVector<TeacherDailyPayData> dailyDefaults(const Days &days, const QString &teacherName, int transportRate);
-    Statement makeStatement(Days days, const Rates &rates, const QString &teacherName,
+    Statement makeStatement(Days days, const TeacherPay::Rates &rates, const QString &teacherName,
                             const QVector<TeacherDailyPayData> &dailyPays, const QVector<int> &deductions);
 }
 

@@ -41,14 +41,14 @@ namespace
 }
 
 // マスター既定値を使い、登録済み講師の個別単価があれば優先する。
-SalaryCalculation::Rates MainWindow::salaryRatesFor(const QString &teacherName) const
+TeacherPay::Rates MainWindow::salaryRatesFor(const QString &teacherName) const
 {
     TeacherData teacher;
     teacher.name = teacherName;
-    teacher.oneOnTwoRate = defaultSalaryOneOnTwoRate;
-    teacher.oneOnOneRate = defaultSalaryOneOnOneRate;
-    teacher.transportPay = defaultSalaryTransportPay;
-    teacher.highSchoolAllowance = defaultSalaryHighSchoolAllowance;
+    teacher.oneOnTwoRate = salaryDefaults.oneOnTwo;
+    teacher.oneOnOneRate = salaryDefaults.oneOnOne;
+    teacher.transportPay = salaryDefaults.transport;
+    teacher.highSchoolAllowance = salaryDefaults.highSchool;
     findTeacherData(teacherName, &teacher);
     return {teacher.oneOnTwoRate, teacher.oneOnOneRate, teacher.highSchoolAllowance, teacher.transportPay};
 }
@@ -146,13 +146,13 @@ bool MainWindow::editSalaryDailyPays(
         table.setCellWidget(row, 2, highSchoolInput);
 
         auto *businessPayInput = new QSpinBox(&table);
-        businessPayInput->setRange(0, 999999);
+        businessPayInput->setRange(0, TeacherPay::Maximum);
         businessPayInput->setSuffix(" 円");
         businessPayInput->setValue(dailyPay.businessPay);
         table.setCellWidget(row, 3, businessPayInput);
 
         auto *transportPayInput = new QSpinBox(&table);
-        transportPayInput->setRange(0, 999999);
+        transportPayInput->setRange(0, TeacherPay::Maximum);
         transportPayInput->setSuffix(" 円");
         transportPayInput->setValue(dailyPay.transportPay);
         table.setCellWidget(row, 4, transportPayInput);
@@ -287,7 +287,7 @@ bool MainWindow::selectSalaryStatementData(
     for (const QString &header : deductionHeaders)
     {
         auto *spinBox = new QSpinBox(&optionDialog);
-        spinBox->setRange(0, 999999);
+        spinBox->setRange(0, TeacherPay::Maximum);
         spinBox->setSuffix(" 円");
         deductionInputs.append(spinBox);
         formLayout.addRow(header, spinBox);

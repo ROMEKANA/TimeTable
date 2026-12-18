@@ -156,17 +156,7 @@
               <item row="0" column="1">
                <widget class="QSpinBox" name="maxStudentPerTeacherSpinBox">
                 <property name="toolTip">
-                 <string>講師1人が1コマで担当できる生徒枠数です。現在の時間割全体の行構成に影響します。
-デフォルト値: 2</string>
-                </property>
-                <property name="minimum">
-                 <number>1</number>
-                </property>
-                <property name="maximum">
-                 <number>20</number>
-                </property>
-                <property name="value">
-                 <number>2</number>
+                 <string>講師1人が1コマで担当できる生徒枠数です。現在の時間割全体の行構成に影響します。</string>
                 </property>
                </widget>
               </item>
@@ -1104,17 +1094,10 @@
               <item row="0" column="1">
                <widget class="QSpinBox" name="salaryOneOnTwoRateSpinBox">
                 <property name="toolTip">
-                 <string>講師を新規登録するときの1対2授業コマ給の初期値です。登録済み講師には影響しません。
-デフォルト値: 2000円</string>
+                 <string>講師を新規登録するときの1対2授業コマ給の初期値です。登録済み講師には影響しません。</string>
                 </property>
                 <property name="suffix">
                  <string> 円</string>
-                </property>
-                <property name="maximum">
-                 <number>999999</number>
-                </property>
-                <property name="value">
-                 <number>2000</number>
                 </property>
                </widget>
               </item>
@@ -1128,17 +1111,10 @@
               <item row="1" column="1">
                <widget class="QSpinBox" name="salaryOneOnOneRateSpinBox">
                 <property name="toolTip">
-                 <string>講師を新規登録するときの1対1授業コマ給の初期値です。登録済み講師には影響しません。
-デフォルト値: 1000円</string>
+                 <string>講師を新規登録するときの1対1授業コマ給の初期値です。登録済み講師には影響しません。</string>
                 </property>
                 <property name="suffix">
                  <string> 円</string>
-                </property>
-                <property name="maximum">
-                 <number>999999</number>
-                </property>
-                <property name="value">
-                 <number>1000</number>
                 </property>
                </widget>
               </item>
@@ -1152,17 +1128,10 @@
               <item row="2" column="1">
                <widget class="QSpinBox" name="salaryHighSchoolAllowanceSpinBox">
                 <property name="toolTip">
-                 <string>講師を新規登録するときの高校生手当の初期値です。登録済み講師には影響しません。
-デフォルト値: 500円</string>
+                 <string>講師を新規登録するときの高校生手当の初期値です。登録済み講師には影響しません。</string>
                 </property>
                 <property name="suffix">
                  <string> 円</string>
-                </property>
-                <property name="maximum">
-                 <number>999999</number>
-                </property>
-                <property name="value">
-                 <number>500</number>
                 </property>
                </widget>
               </item>
@@ -1176,14 +1145,10 @@
               <item row="3" column="1">
                <widget class="QSpinBox" name="salaryTransportPaySpinBox">
                 <property name="toolTip">
-                 <string>講師を新規登録するときの交通費の初期値です。登録済み講師には影響しません。0の場合は交通費なしです。
-デフォルト値: 0円</string>
+                 <string>講師を新規登録するときの交通費の初期値です。登録済み講師には影響しません。0の場合は交通費なしです。</string>
                 </property>
                 <property name="suffix">
                  <string> 円</string>
-                </property>
-                <property name="maximum">
-                 <number>999999</number>
                 </property>
                </widget>
               </item>

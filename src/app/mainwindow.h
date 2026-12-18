@@ -7,6 +7,8 @@
 #include "studentSchedule.h"
 #include "studentListPrint.h"
 #include "salaryCalculation.h"
+#include "salarySettings.h"
+#include "scheduleCapacity.h"
 #include <QCoreApplication>
 
 #include <QDate>
@@ -157,7 +159,7 @@ private:
     QDate startupScheduleMonday;
     QString startupScheduleFilePath;
 
-    int MaxStudentPerTeacher = 2;
+    int MaxStudentPerTeacher = ScheduleCapacity::Default;
     float scrollSpeed = 0.01f;
     int cellSectionSize = 115;
     int scheduleDisplayFontPointSize = 12;
@@ -230,10 +232,7 @@ private:
     QString guidanceReportBoldTextColor = "#000000";
     QString guidanceReportTextColor = "#000000";
 
-    int defaultSalaryOneOnTwoRate = 2000;
-    int defaultSalaryOneOnOneRate = 1000;
-    int defaultSalaryTransportPay = 0;
-    int defaultSalaryHighSchoolAllowance = 500;
+    TeacherPay::Rates salaryDefaults = SalarySettings::Defaults;
 
     // General
     QString dataFilePath(QString data); // dataフォルダ内のJSONファイルパスを作る
@@ -566,7 +565,7 @@ private:
     void showGuidanceReportPrintPreview(); // 指導報告書の印刷プレビューを表示する
     void showSelectedCellGuidanceReportPrintPreview(); // 選択セルの内容で指導報告書を表示する
     void printSelectedCellGuidanceReport(); // 選択セルの指導報告書を印刷ダイアログから印刷する
-    SalaryCalculation::Rates salaryRatesFor(const QString &teacherName) const;
+    TeacherPay::Rates salaryRatesFor(const QString &teacherName) const;
     std::optional<SalaryCalculation::Days> salaryDaySummaries(const QString &teacherName, const QDate &month) const;
     QVector<TeacherDailyPayData> salaryDailyPayDefaults(const QString &teacherName, const QDate &month) const; // 給与明細用の日別支給初期値を作る
     bool editSalaryDailyPays(const QString &teacherName, const QDate &month, QVector<TeacherDailyPayData> *dailyPays); // 日別の業務給や交通費を編集する

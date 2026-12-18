@@ -518,9 +518,6 @@
                 <property name="suffix">
                  <string> 円</string>
                 </property>
-                <property name="maximum">
-                 <number>999999</number>
-                </property>
                </widget>
               </item>
               <item row="1" column="0">
@@ -534,9 +531,6 @@
                <widget class="QSpinBox" name="teacherOneOnOneRateSpinBox">
                 <property name="suffix">
                  <string> 円</string>
-                </property>
-                <property name="maximum">
-                 <number>999999</number>
                 </property>
                </widget>
               </item>
@@ -552,9 +546,6 @@
                 <property name="suffix">
                  <string> 円</string>
                 </property>
-                <property name="maximum">
-                 <number>999999</number>
-                </property>
                </widget>
               </item>
               <item row="3" column="0">
@@ -568,9 +559,6 @@
                <widget class="QSpinBox" name="teacherTransportPaySpinBox">
                 <property name="suffix">
                  <string> 円</string>
-                </property>
-                <property name="maximum">
-                 <number>999999</number>
                 </property>
                </widget>
               </item>

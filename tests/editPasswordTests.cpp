@@ -11,6 +11,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTextStream>
 #include <QTimer>
 #include <functional>
@@ -185,6 +186,27 @@ int main(int argc, char **argv)
     check(method->currentIndex() == Confirmation, "confirmation setting reloads");
     method->setCurrentIndex(Password);
     check(method->currentIndex() == Password, "existing password can be reused");
+
+    SettingsDialog defaults({}, days, periods, true);
+    const auto spin = [](SettingsDialog &dialog, const char *name)
+    {
+        return dialog.findChild<QSpinBox *>(QString::fromLatin1(name));
+    };
+    check(spin(defaults, "salaryOneOnTwoRateSpinBox")->value() == 2000 &&
+          spin(defaults, "salaryOneOnOneRateSpinBox")->value() == 1000 &&
+          spin(defaults, "salaryHighSchoolAllowanceSpinBox")->value() == 500 &&
+          spin(defaults, "salaryTransportPaySpinBox")->value() == 0 &&
+          spin(defaults, "maxStudentPerTeacherSpinBox")->value() == 2, "missing settings get existing defaults");
+    const QJsonObject imported{{"salaryOneOnTwoRate", 1000001}, {"salaryOneOnOneRate", -3},
+        {"salaryHighSchoolAllowance", 321}, {"MaxStudentPerTeacher", 30}, {"customSetting", "keep"}};
+    SettingsDialog importedDialog(imported, days, periods, true);
+    check(spin(importedDialog, "salaryOneOnTwoRateSpinBox")->value() == 999999 &&
+          spin(importedDialog, "salaryOneOnOneRateSpinBox")->value() == 0 &&
+          spin(importedDialog, "salaryHighSchoolAllowanceSpinBox")->value() == 321 &&
+          spin(importedDialog, "maxStudentPerTeacherSpinBox")->value() == 20, "imported values respect form bounds");
+    spin(importedDialog, "salaryHighSchoolAllowanceSpinBox")->setValue(777);
+    importedDialog.reject();
+    check(importedDialog.settings() == imported, "cancelling an edited salary retains supplied settings");
 
     return failures == 0 ? 0 : 1;
 }

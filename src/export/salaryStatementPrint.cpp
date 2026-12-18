@@ -17,7 +17,7 @@ namespace
 
 // 給与の集計済みデータを1か月分の用紙に配置する。
 void SalaryStatementPrint::render(QPrinter *printer, QPainter &painter, const QString &teacherName, const QDate &month,
-    const SalaryCalculation::Rates &rates, const SalaryCalculation::Statement &statement, const PrintText::Style &style)
+    const TeacherPay::Rates &rates, const SalaryCalculation::Statement &statement, const PrintText::Style &style)
 {
     const QRectF pageRect =
         printer->pageLayout().paintRectPixels(printer->resolution());
