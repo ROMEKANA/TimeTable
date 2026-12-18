@@ -1,6 +1,7 @@
 # TimeTable固有の作業ルール
 
 - 基本ルールは`C:\Users\TO\.codex\AGENTS.md` に従う
+- 実装の入口、状態の所有箇所と CTest 名は [機能別コード索引](docs/code-index.md) を参照する。
 
 ## バージョン管理と配布
 
