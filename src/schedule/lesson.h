@@ -54,4 +54,12 @@ inline bool lessonDataIsIncomplete(const QString &studentName, const QString &su
            subject.trimmed().isEmpty();
 }
 
+// 授業データに入力内容がないか確認する
+inline bool lessonDataIsEmpty(const LessonData &lesson)
+{
+    return lesson.studentName.trimmed().isEmpty() &&
+           lesson.studentGrade.trimmed().isEmpty() &&
+           lesson.subject.trimmed().isEmpty();
+}
+
 #endif

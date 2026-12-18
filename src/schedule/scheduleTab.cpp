@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "scheduleWeekJson.h"
 #include "editpassword.h"
 #include "ui_mainwindow.h"
 
@@ -1399,14 +1400,15 @@ void MainWindow::pasteCell()
         return;
     }
 
-    LessonData after;
-    if (!jsonToLesson(json, &after) || after.maxStudents > MaxStudentPerTeacher)
+    const auto decoded = ScheduleWeekJson::decodeLesson(json.toUtf8());
+    if (!decoded || decoded->maxStudents > MaxStudentPerTeacher)
     {
         statusBar()->showMessage("貼り付けできるセルデータではありません。セルは変更していません。", 4000);
         return;
     }
 
     if (!updateCell()) return;
+    const LessonData &after = *decoded;
     const LessonData before =
         currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
 
@@ -1464,9 +1466,8 @@ void MainWindow::cutCell()
     if (!updateCell()) return;
     copyCell();
     const qsizetype previousDepth = undoStack.size();
-    LessonData cut;
-    const bool wasSent = jsonToLesson(lessonToJson(selectedRow, selectedColumn), &cut) &&
-                         currentWeek.sentStudents.contains(cut.studentGrade, cut.studentName);
+    const auto cut = ScheduleWeekJson::decodeLesson(lessonToJson(selectedRow, selectedColumn).toUtf8());
+    const bool wasSent = cut && currentWeek.sentStudents.contains(cut->studentGrade, cut->studentName);
     clearCell();
     if (wasSent && undoStack.size() > previousDepth)
         pendingSentStudentCutDepth = undoStack.size();
@@ -1802,7 +1803,7 @@ void MainWindow::copySelectedWeekToCurrentWeek()
     QByteArray sourceBytes;
     if (!readDataFile(fileName, &sourceBytes)) return;
 
-    auto source = jsonToScheduleData(QString::fromUtf8(sourceBytes));
+    auto source = ScheduleWeekJson::decode(sourceBytes, MaxStudentPerTeacher);
     if (!source)
     {
         QMessageBox::warning(this, "読み込みエラー", "コピー元の時間割ファイルの形式が正しくありません。");

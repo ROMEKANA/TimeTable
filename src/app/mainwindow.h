@@ -412,16 +412,11 @@ private:
     int teacherIndexFromColumn(int column) const; // 表示列から講師インデックスを求める
 
     QString cellTextFromData(const LessonData &lesson) const; // 授業データからセル表示用テキストを作る
-    bool lessonDataIsEmpty(const LessonData &lesson) const; // 授業データが空かどうかを判定する
     QVector<LessonRecord> scheduleEntries() const; // 現在の時間割から空でない授業一覧を作る
-    QVector<LessonRecord> scheduleEntriesFor(const ScheduleWeek &week) const; // 週データの見出しと授業から授業一覧を作る
 
-    QString lessonToJson(const LessonData &lesson) const; // 授業データをコピー用JSONへ変換する
     QString lessonToJson(int row, int column) const; // 指定セルの授業データをコピー用JSONへ変換する
-    bool jsonToLesson(const QString &json, LessonData *lesson) const; // コピー用JSONから授業データを復元する
 
     // schedule storage
-    std::optional<ScheduleWeek> jsonToScheduleData(const QString &json) const; // 週JSONと枠数を検証して読み込む
     std::optional<ScheduleWeek> scheduleWeekFor(const QDate &monday) const; // 画面を切り替えず指定週のデータを取得する
 
     QString scheduleToJson() const; // 現在の時間割全体を保存用JSONへ変換する

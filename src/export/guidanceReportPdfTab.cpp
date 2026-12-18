@@ -234,7 +234,7 @@ QVector<LessonRecord> MainWindow::guidanceReportLessonsForDate(
     QVector<LessonRecord> result;
 
     for (const LessonRecord &entry :
-         scheduleEntriesFor(*loaded))
+         loaded->entries())
     {
         if (entry.date == date)
         {

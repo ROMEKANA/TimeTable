@@ -69,7 +69,7 @@ std::optional<SalaryCalculation::Days> MainWindow::salaryDaySummaries(const QStr
             if (QFile::exists(scheduleFilePath(week))) return std::nullopt;
             continue;
         }
-        weeks.append(scheduleEntriesFor(*loaded));
+        weeks.append(loaded->entries());
     }
     return SalaryCalculation::summarizeMonth(month, teacherName, weeks);
 }
@@ -506,7 +506,7 @@ bool MainWindow::validateSalarySources(const QString &teacherName, const QDate &
                 "読み込めない週があるため集計できません。\n" + scheduleFilePath(week));
             return false;
         }
-        for (const LessonRecord &entry : scheduleEntriesFor(*loaded))
+        for (const LessonRecord &entry : loaded->entries())
             if (entry.teacherName == teacherName && entry.date >= first && entry.date <= last &&
                 lessonDataIsIncomplete(entry.studentName, entry.subject))
             {

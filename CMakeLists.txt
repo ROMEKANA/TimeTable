@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.4.03 LANGUAGES CXX)
+project(TimeTable VERSION 0.4.04 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,6 +30,10 @@ set(TIMETABLE_WINDOW_SOURCES
     src/schedule/scheduleTab.cpp
     src/schedule/scheduleData.cpp
     src/schedule/scheduleStorage.cpp
+    src/schedule/scheduleWeek.cpp
+    src/schedule/scheduleWeek.h
+    src/schedule/scheduleWeekJson.cpp
+    src/schedule/scheduleWeekJson.h
     src/shared/dataIntegrity.cpp
     src/shared/dataIntegrity.h
     src/storage/localdata.cpp
@@ -193,6 +197,13 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_include_directories(SalaryCalculationTests PRIVATE src/export)
     target_link_libraries(SalaryCalculationTests PRIVATE Qt::Core)
     add_test(NAME salary-calculation COMMAND SalaryCalculationTests)
+
+    add_executable(ScheduleWeekTests tests/scheduleWeekTests.cpp
+        src/schedule/scheduleWeek.cpp src/schedule/scheduleWeekJson.cpp
+        src/shared/dataIntegrity.cpp src/student/studentSchedule.cpp)
+    target_include_directories(ScheduleWeekTests PRIVATE src/schedule)
+    target_link_libraries(ScheduleWeekTests PRIVATE Qt::Core)
+    add_test(NAME schedule-week COMMAND ScheduleWeekTests)
 
     # 一時フォルダーのデータを使い、時間割と生徒タブのメモ操作を検証する。
     qt_add_executable(LessonMemoTests tests/lessonMemoTests.cpp src/shared/sharedSession.cpp ${TIMETABLE_WINDOW_SOURCES})

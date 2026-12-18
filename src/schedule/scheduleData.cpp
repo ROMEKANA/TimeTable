@@ -1,7 +1,6 @@
 #include "mainwindow.h"
+#include "scheduleWeekJson.h"
 
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QStatusBar>
 
 // 講師列の授業枠を現在の時限数と最大生徒数で初期化する
@@ -216,18 +215,10 @@ QString MainWindow::cellTextFromData(const LessonData &lesson) const
     return lines.join('\n');
 }
 
-// 授業データに入力内容がないか確認する
-bool MainWindow::lessonDataIsEmpty(const LessonData &lesson) const
-{
-    return lesson.studentName.trimmed().isEmpty() &&
-           lesson.studentGrade.trimmed().isEmpty() &&
-           lesson.subject.trimmed().isEmpty();
-}
-
 // 現在の時間割を授業記録の一覧に変換する
 QVector<LessonRecord> MainWindow::scheduleEntries() const
 {
-    return scheduleEntriesFor(currentWeek);
+    return currentWeek.entries();
 }
 
 // 未送信の生徒しかいない場合は、変更前後の比較を省く。
@@ -244,72 +235,6 @@ void MainWindow::clearChangedStudentSchedules(const QVector<LessonRecord> &befor
 
     const auto changed = StudentSchedule::changedRecipients(before, scheduleEntries(), recipients);
     for (const auto &[grade, name] : changed) currentWeek.sentStudents.remove(grade, name);
-}
-
-// 指定した週の曜日と時限に従って、授業記録の一覧へ変換する。
-QVector<LessonRecord> MainWindow::scheduleEntriesFor(const ScheduleWeek &week) const
-{
-    QVector<LessonRecord> entries;
-
-    for (int dayIndex = 0; dayIndex < week.columns.size(); ++dayIndex)
-    {
-        const QVector<TeacherColumn> &daySchedule = week.columns[dayIndex];
-        const QDate date = week.monday.addDays(DataIntegrity::calendarDayOffset(week.days.value(dayIndex)));
-        const QString day = week.days.value(dayIndex);
-
-        for (int teacherIndex = 0; teacherIndex < daySchedule.size(); ++teacherIndex)
-        {
-            const TeacherColumn &teacher = daySchedule[teacherIndex];
-
-            for (int periodIndex = 0;
-                 periodIndex < teacher.lessons.size() &&
-                 periodIndex < week.periods.size();
-                 ++periodIndex)
-            {
-                const QVector<LessonData> &periodLessons = teacher.lessons[periodIndex];
-
-                for (int studentIndex = 0; studentIndex < periodLessons.size(); ++studentIndex)
-                {
-                    const LessonData &lesson = periodLessons[studentIndex];
-
-                    if (lessonDataIsEmpty(lesson))
-                    {
-                        continue;
-                    }
-
-                    LessonRecord entry;
-                    entry.date = date;
-                    entry.day = day;
-                    entry.period = week.periods.value(periodIndex);
-                    entry.teacherName = teacher.teacherName;
-                    entry.studentName = lesson.studentName;
-                    entry.studentGrade = lesson.studentGrade;
-                    entry.subject = lesson.subject;
-                    entry.dayIndex = dayIndex;
-                    entry.teacherIndex = teacherIndex;
-                    entry.periodIndex = periodIndex;
-                    entry.studentIndex = studentIndex;
-
-                    entries.append(entry);
-                }
-            }
-        }
-    }
-
-    return entries;
-}
-
-// 授業データをクリップボード用JSONへ変換する
-QString MainWindow::lessonToJson(const LessonData &lesson) const
-{
-    QJsonObject object;
-    object["studentName"] = lesson.studentName;
-    object["studentGrade"] = lesson.studentGrade;
-    object["subject"] = lesson.subject;
-    object["maxStudents"] = lesson.maxStudents;
-
-    return QString::fromUtf8(
-        QJsonDocument(object).toJson(QJsonDocument::Compact));
 }
 
 // 指定セルの授業データをクリップボード用JSONへ変換する
@@ -332,22 +257,6 @@ QString MainWindow::lessonToJson(int row, int column) const
         return QString();
     }
 
-    return lessonToJson(
-        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex]);
-}
-
-// クリップボードのJSONを授業データへ変換する
-bool MainWindow::jsonToLesson(const QString &json, LessonData *result) const
-{
-    const QJsonDocument document = QJsonDocument::fromJson(json.toUtf8());
-    if (result == nullptr || !document.isObject() || !DataIntegrity::validLesson(document.object())) return false;
-    const QJsonObject object = document.object();
-    LessonData lesson;
-    const bool modern = object.contains("studentName");
-    lesson.studentName = object.value(modern ? "studentName" : "student1Name").toString();
-    lesson.studentGrade = object.value(modern ? "studentGrade" : "student1Grade").toString();
-    lesson.subject = object.value(modern ? "subject" : "student1Subject").toString();
-    lesson.maxStudents = object.value("maxStudents").toInt();
-    *result = lesson;
-    return true;
+    return QString::fromUtf8(ScheduleWeekJson::encodeLesson(
+        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex]));
 }

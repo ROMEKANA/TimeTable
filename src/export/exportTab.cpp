@@ -1246,7 +1246,7 @@ bool MainWindow::findNextLessonForStudent(
         if (!loaded) continue;
 
         QVector<LessonRecord> entries =
-            scheduleEntriesFor(*loaded);
+            loaded->entries();
         std::sort(entries.begin(), entries.end(), lessonRecordLess);
 
         for (const LessonRecord &entry : entries)
@@ -1294,7 +1294,7 @@ QVector<LessonRecord> MainWindow::nextLessonsForStudentOnNextDate(
     if (!loaded) return {};
 
     QVector<LessonRecord> entries =
-        scheduleEntriesFor(*loaded);
+        loaded->entries();
     std::sort(entries.begin(), entries.end(), lessonRecordLess);
 
     QVector<LessonRecord> nextDateLessons;
@@ -1336,7 +1336,7 @@ bool MainWindow::findNextLessonForStudentSubject(
         if (!loaded) continue;
 
         QVector<LessonRecord> entries =
-            scheduleEntriesFor(*loaded);
+            loaded->entries();
         std::sort(entries.begin(), entries.end(), lessonRecordLess);
 
         for (const LessonRecord &entry : entries)
@@ -1408,7 +1408,7 @@ QString MainWindow::studentScheduleText(
         if (!loaded) continue;
 
         for (const LessonRecord &entry :
-             scheduleEntriesFor(*loaded))
+             loaded->entries())
         {
             if (entry.date >= startDate && entry.date <= endDate)
             {
@@ -1464,7 +1464,7 @@ QVector<TeacherScheduleBlock> MainWindow::teacherScheduleBlocks(
     if (!loaded) return {};
 
     QVector<LessonRecord> entries =
-        scheduleEntriesFor(*loaded);
+        loaded->entries();
     std::sort(entries.begin(), entries.end(), lessonRecordLess);
 
     QVector<LessonRecord> teacherEntries;

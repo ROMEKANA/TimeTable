@@ -1,158 +1,23 @@
 #include "mainwindow.h"
+#include "scheduleWeekJson.h"
 #include "ui_mainwindow.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QMessageBox>
 #include <QStatusBar>
-
-namespace
-{
-    // 文字列リストを時間割保存用のJSON配列に変換する
-    QJsonArray scheduleStringListToJsonArray(const QStringList &values)
-    {
-        QJsonArray array;
-
-        for (const QString &value : values)
-        {
-            array.append(value);
-        }
-
-        return array;
-    }
-
-    // JSONオブジェクト内の配列から文字列リストを取得する
-    QStringList scheduleStringListFromJsonArray(
-        const QJsonObject &root,
-        const QString &key)
-    {
-        QStringList values;
-        const QJsonArray array = root.value(key).toArray();
-
-        for (const QJsonValue &value : array)
-        {
-            values << value.toString().trimmed();
-        }
-
-        return values;
-    }
-
-}
 
 namespace
 {
     constexpr const char *kScheduleFileExtension = ".schedule"; // 時間割ファイルの拡張子
 }
 
-// 現在の時間割を保存用JSONへ変換する
+// 保存・比較に使う週全体のCompact JSONを返す。
 QString MainWindow::scheduleToJson() const
 {
-    QJsonArray daysArray;
-
-    for (const QVector<TeacherColumn> &day : currentWeek.columns)
-    {
-        QJsonArray teachersArray;
-
-        for (const TeacherColumn &teacher : day)
-        {
-            QJsonObject teacherObject;
-            teacherObject["teacherName"] = teacher.teacherName;
-
-            QJsonArray periodsArray;
-
-            for (const QVector<LessonData> &periodLessons : teacher.lessons)
-            {
-                QJsonArray studentArray;
-
-                for (const LessonData &lesson : periodLessons)
-                {
-                    const QJsonDocument lessonDocument =
-                        QJsonDocument::fromJson(lessonToJson(lesson).toUtf8());
-
-                    studentArray.append(lessonDocument.object());
-                }
-
-                periodsArray.append(studentArray);
-            }
-
-            teacherObject["lessons"] = periodsArray;
-            teachersArray.append(teacherObject);
-        }
-
-        daysArray.append(teachersArray);
-    }
-
-    QJsonObject root;
-    root["version"] = DataIntegrity::ScheduleVersion;
-    root["monday"] = currentWeek.monday.toString("yyyy-MM-dd");
-    root["days"] = scheduleStringListToJsonArray(currentWeek.days);
-    root["periods"] = scheduleStringListToJsonArray(currentWeek.periods);
-    root["schedule"] = daysArray;
-    const QJsonObject sent = currentWeek.sentStudents.toJson();
-    if (!sent.isEmpty()) root["sentStudents"] = sent;
-
-    return QString::fromUtf8(
-        QJsonDocument(root).toJson(QJsonDocument::Compact));
-}
-
-// 保存用JSONを時間割データと見出しへ変換する
-std::optional<ScheduleWeek> MainWindow::jsonToScheduleData(const QString &json) const
-{
-    if (!DataIntegrity::validDocument(json.toUtf8(), "schedule")) return std::nullopt;
-    const QJsonObject root = QJsonDocument::fromJson(json.toUtf8()).object();
-    ScheduleWeek loaded;
-    loaded.monday = QDate::fromString(root.value("monday").toString(), "yyyy-MM-dd");
-    loaded.days = scheduleStringListFromJsonArray(root, "days");
-    loaded.periods = scheduleStringListFromJsonArray(root, "periods");
-    loaded.sentStudents = StudentSchedule::SentStudents::fromJson(root.value("sentStudents").toObject());
-    for (const QJsonValue &day : root.value("schedule").toArray())
-    {
-        QVector<TeacherColumn> columns;
-        for (const QJsonValue &value : day.toArray())
-        {
-            const QJsonObject object = value.toObject();
-            TeacherColumn teacher;
-            teacher.teacherName = object.value("teacherName").toString();
-            for (const QJsonValue &period : object.value("lessons").toArray())
-            {
-                QVector<LessonData> lessons;
-                if (period.isArray())
-                {
-                    for (const QJsonValue &item : period.toArray())
-                    {
-                        LessonData lesson;
-                        if (!jsonToLesson(QString::fromUtf8(QJsonDocument(item.toObject()).toJson()), &lesson)) return std::nullopt;
-                        lessons.append(lesson);
-                    }
-                }
-                else
-                {
-                    const QJsonObject legacy = period.toObject();
-                    LessonData first;
-                    if (!jsonToLesson(QString::fromUtf8(QJsonDocument(legacy).toJson()), &first)) return std::nullopt;
-                    lessons.append(first);
-                    LessonData second;
-                    second.studentName = legacy.value("student2Name").toString();
-                    second.studentGrade = legacy.value("student2Grade").toString();
-                    second.subject = legacy.value("student2Subject").toString();
-                    lessons.append(second);
-                }
-                // 現在の人数設定を超えた実データは切り捨てず、読込を中止する。
-                for (int i = MaxStudentPerTeacher; i < lessons.size(); ++i)
-                    if (!lessonDataIsEmpty(lessons[i]) || lessons[i].maxStudents != 0) return std::nullopt;
-                lessons.resize(MaxStudentPerTeacher);
-                teacher.lessons.append(lessons);
-            }
-            columns.append(teacher);
-        }
-        loaded.columns.append(std::move(columns));
-    }
-    return loaded;
+    return QString::fromUtf8(ScheduleWeekJson::encode(currentWeek));
 }
 
 // 表示中の週は編集中の値を返し、別の週は保存基準を更新せずに読み込む。
@@ -163,7 +28,7 @@ std::optional<ScheduleWeek> MainWindow::scheduleWeekFor(const QDate &monday) con
 
     QByteArray bytes;
     if (!readDataFile(scheduleFilePath(targetMonday), &bytes, false)) return std::nullopt;
-    auto loaded = jsonToScheduleData(QString::fromUtf8(bytes));
+    auto loaded = ScheduleWeekJson::decode(bytes, MaxStudentPerTeacher);
     if (!loaded || loaded->monday != targetMonday) return std::nullopt;
     return loaded;
 }
@@ -277,7 +142,7 @@ bool MainWindow::loadScheduleFromFile(const QDate &monday)
 
     QByteArray bytes;
     if (!readDataFile(filePath, &bytes)) return createNewScheduleAfterFailedLoad(filePath, targetMonday);
-    auto loaded = jsonToScheduleData(QString::fromUtf8(bytes));
+    auto loaded = ScheduleWeekJson::decode(bytes, MaxStudentPerTeacher);
     if (!loaded || loaded->monday != targetMonday)
     {
         QMessageBox::warning(this, "読み込みエラー", "時間割の形式・週の日付・最大生徒数の設定が合いません。元ファイルと表示中の時間割を保持します。");
@@ -300,7 +165,7 @@ bool MainWindow::loadScheduleFromFilePath(const QString &filePath)
         return createNewScheduleAfterFailedLoad(filePath, inferredMonday);
     }
 
-    auto loaded = jsonToScheduleData(QString::fromUtf8(bytes));
+    auto loaded = ScheduleWeekJson::decode(bytes, MaxStudentPerTeacher);
     if (!loaded)
     {
         QMessageBox::warning(this, "読み込みエラー", "時間割の形式・週の日付・最大生徒数の設定が合いません。元ファイルと表示中の時間割を保持します。");

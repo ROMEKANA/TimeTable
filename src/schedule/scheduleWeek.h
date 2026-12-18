@@ -18,6 +18,8 @@ struct ScheduleWeek
     QStringList periods;
     QVector<QVector<TeacherColumn>> columns;
     StudentSchedule::SentStudents sentStudents;
+
+    QVector<LessonRecord> entries() const;
 };
 
 #endif
