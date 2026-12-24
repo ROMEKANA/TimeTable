@@ -217,7 +217,7 @@ QVector<SettingsDialog::ColorField> SettingsDialog::colorFields() const
         {ui->scheduleSelectedCellColorButton, "scheduleSelectedCellColor", "#1e3a8a"},
         {ui->scheduleSameStudentCellColorButton, "scheduleSameStudentCellColor", "#FFC0CB"},
         {ui->studentScheduleSurnameColorButton, "studentScheduleSurnameColor", "#FFC0CB"},
-        {ui->scheduleSelectedCellTextColorButton, "scheduleSelectedCellTextColor", "#ffffff"},
+        {ui->scheduleSelectedCellTextColorButton, "scheduleSelectedCellTextColor", "#000000"},
         {ui->scheduleTextColorButton, "scheduleTextColor", "#000000"},
         {ui->scheduleOddRowTextColorButton, "scheduleOddRowTextColor", "#000000"},
         {ui->scheduleVerticalLineColorButton, "scheduleVerticalLineColor", "#7d7d7d"},

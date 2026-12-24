@@ -7,6 +7,7 @@
 #include <QHeaderView>
 #include <QMenu>
 #include <QPrintPreviewDialog>
+#include <QScrollBar>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <psapi.h>
@@ -21,6 +22,7 @@ struct ScheduleOperationsTest
         check(w.scheduleEditLocked && !widget<QAction>(w, "actionCutCell").isEnabled(), "locked range");
         w.requestEditMode();
         const auto initial = w.scheduleToJson();
+        testSelectionAppearance(w, table);
         testSelectionAndReports(w, table);
         testClipboard(w);
         check(w.scheduleToJson() == initial, "navigation and output leave week unchanged");
@@ -145,6 +147,117 @@ struct ScheduleOperationsTest
         w.loadCell(1, 0);
         w.pasteCell();
         check(w.selectedScheduleLesson().studentName == "A", "clipboard across weeks");
+    }
+
+    // 実際のビューポートを画像に描き、選択の外周と背景を確認する。
+    static void testSelectionAppearance(MainWindow &w, QTableWidget &table)
+    {
+        const auto selectionColor = w.scheduleSelectedCellColor;
+        const auto selectionTextColor = w.scheduleSelectedCellTextColor;
+        const auto rect = [&](int row, int column) { return table.visualRect(table.model()->index(row, column)); };
+        const auto render = [&]
+        {
+            QApplication::processEvents();
+            QImage image(table.viewport()->size(), QImage::Format_RGB32);
+            table.viewport()->render(&image);
+            return image;
+        };
+        const auto hasInk = [](const QImage &image, const QRect &area, const QColor &color)
+        {
+            const QRect visible = area.intersected(image.rect());
+            for (int y = visible.top(); y <= visible.bottom(); ++y)
+                for (int x = visible.left(); x <= visible.right(); ++x)
+                {
+                    const QColor pixel = image.pixelColor(x, y);
+                    if (qAbs(pixel.red() - color.red()) < 16 && qAbs(pixel.green() - color.green()) < 16 &&
+                        qAbs(pixel.blue() - color.blue()) < 16) return true;
+                }
+            return false;
+        };
+
+        w.loadCell(-1, -1);
+        const auto baseline = render();
+        const QRect first = rect(0, 0);
+        const QRect next = rect(0, 1);
+        const QRect below = rect(1, 0);
+        const QPoint middle = first.center();
+        const QPoint top(middle.x(), first.top());
+        const QPoint left(first.left(), middle.y());
+        const QPoint right(first.right(), middle.y());
+        const QPoint bottom(middle.x(), first.bottom());
+        const QRect textArea(first.left() + 3, first.top() + 3, 60, 40);
+        const QColor border(selectionColor);
+        w.loadCell(0, 0);
+        auto image = render();
+        check(image.pixelColor(top) == border && image.pixelColor(left) == border &&
+              image.pixelColor(right) == border && image.pixelColor(bottom) == border &&
+              image.pixelColor(top + QPoint(0, 2)) == border && image.pixelColor(top + QPoint(0, 3)) != border,
+              "single selection has four three-pixel edges");
+        const auto tint = image.pixelColor(middle);
+        check(tint != baseline.pixelColor(middle) && tint != border &&
+              hasInk(image, textArea, QColor(Qt::black)), "light tint keeps the text legible");
+        check(image.pixelColor(rect(0, 2).center()) == QColor(w.scheduleSameStudentCellColor),
+              "same student is still highlighted");
+
+        w.changeSelection({{0, 0}, {0, 1}, {1, 0}, {1, 1}}, {1, 1});
+        image = render();
+        check(image.pixelColor(top) == border && image.pixelColor(left) == border &&
+              image.pixelColor(QPoint(next.right(), next.center().y())) == border &&
+              image.pixelColor(QPoint(below.center().x(), below.bottom())) == border &&
+              image.pixelColor(right) == baseline.pixelColor(right) &&
+              image.pixelColor(bottom) == baseline.pixelColor(bottom), "rectangle keeps grid lines inside its frame");
+
+        w.changeSelection({{0, 0}, {1, 1}}, {1, 1});
+        image = render();
+        check(image.pixelColor(right) == border && image.pixelColor(bottom) == border &&
+              image.pixelColor(rect(1, 1).topLeft()) == border &&
+              image.pixelColor(next.center()) == baseline.pixelColor(next.center()), "disconnected selection restores exposed edges");
+
+        const QColor changedBorder("#006b47");
+        const QColor changedText("#004020");
+        w.scheduleSelectedCellColor = changedBorder.name();
+        w.scheduleSelectedCellTextColor = changedText.name();
+        // 先頭の授業の定員を1人にして、その下の枠を定員超過として表示する。
+        const auto priorLimit = w.mutableLesson(w.currentWeek, {0, 0}).maxStudents;
+        w.mutableLesson(w.currentWeek, {0, 0}).maxStudents = 1;
+        w.changeSelection({{0, 0}, {0, 1}, {1, 0}}, {0, 0});
+        w.renderTable(true);
+        image = render();
+        const QColor capacityTint = image.pixelColor(rect(1, 0).center());
+        check(image.pixelColor(top) == changedBorder && image.pixelColor(middle) != tint &&
+              hasInk(image, textArea, changedText), "updated colors reach the frame, tint and text");
+        check(capacityTint.red() > capacityTint.green() + 70 &&
+              image.pixelColor(rect(1, 0).bottomLeft()) == changedBorder &&
+              image.pixelColor(QPoint(rect(1, 0).right(), rect(1, 0).center().y())) == changedBorder,
+              "capacity color stays visible inside an irregular selection");
+
+        const auto scrollMode = table.horizontalScrollMode();
+        const int lastWidth = table.columnWidth(3);
+        table.setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        table.setColumnWidth(3, table.viewport()->width());
+        QApplication::processEvents();
+        table.horizontalScrollBar()->setValue(8);
+        image = render();
+        check(rect(0, 0).left() == -8, "scroll fixture moves the first cell");
+        check(image.pixelColor(QPoint(0, top.y())) == changedBorder &&
+              image.pixelColor(QPoint(0, rect(0, 0).center().y())) != changedBorder &&
+              image.pixelColor(QPoint(rect(0, 1).right(), next.center().y())) == changedBorder,
+              "scroll clips the selection at the viewport edge");
+        table.horizontalScrollBar()->setValue(0);
+        table.setColumnWidth(3, lastWidth);
+        table.setHorizontalScrollMode(scrollMode);
+
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(&table, &escape);
+        image = render();
+        check(image.pixelColor(top) == baseline.pixelColor(top) &&
+              image.pixelColor(middle) == baseline.pixelColor(middle) &&
+              image.pixelColor(rect(1, 0).center()) == QColor(w.scheduleOverCapacityCellColor),
+              "clear selection restores original colors");
+        w.mutableLesson(w.currentWeek, {0, 0}).maxStudents = priorLimit;
+        w.scheduleSelectedCellColor = selectionColor;
+        w.scheduleSelectedCellTextColor = selectionTextColor;
+        w.renderTable(true);
     }
 
     static void testClipboard(MainWindow &w)

@@ -235,7 +235,7 @@ private:
     QString scheduleOverCapacityCellColor = "#ff6b6b";
     QString scheduleSelectedCellColor = "#1e3a8a";
     QString scheduleSameStudentCellColor = "#FFC0CB";
-    QString scheduleSelectedCellTextColor = "#ffffff";
+    QString scheduleSelectedCellTextColor = "#000000";
     QString scheduleTextColor = "#000000";
     QString scheduleOddRowTextColor = "#000000";
     QString scheduleVerticalLineColor = "#7d7d7d";

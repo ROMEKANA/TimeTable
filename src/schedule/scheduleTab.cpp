@@ -211,12 +211,39 @@ namespace
         painter->restore();
     }
 
+    // 半透明の選択色を元のセル背景に重ねた色を求める。
+    QColor tintedScheduleBackground(const QColor &background, const QColor &selection)
+    {
+        constexpr qreal opacity = 0.16;
+        return QColor::fromRgbF(
+            background.redF() * (1 - opacity) + selection.redF() * opacity,
+            background.greenF() * (1 - opacity) + selection.greenF() * opacity,
+            background.blueF() * (1 - opacity) + selection.blueF() * opacity);
+    }
+
+    // 上下左右に選択セルが続く辺を除き、セルの内側に選択範囲の外周を描く。
+    void drawScheduleSelectionBorder(QPainter *painter, const QRect &rect, const QModelIndex &index,
+                                     const QItemSelectionModel *selection, const QColor &color)
+    {
+        constexpr int width = 3;
+        const int row = index.row();
+        const int column = index.column();
+        if (!selection->isSelected(index.sibling(row, column - 1)))
+            painter->fillRect(QRect(rect.left(), rect.top(), width, rect.height()), color);
+        if (!selection->isSelected(index.sibling(row, column + 1)))
+            painter->fillRect(QRect(rect.right() - width + 1, rect.top(), width, rect.height()), color);
+        if (!selection->isSelected(index.sibling(row - 1, column)))
+            painter->fillRect(QRect(rect.left(), rect.top(), rect.width(), width), color);
+        if (!selection->isSelected(index.sibling(row + 1, column)))
+            painter->fillRect(QRect(rect.left(), rect.bottom() - width + 1, rect.width(), width), color);
+    }
+
     // 時間割セルの背景・文字色・罫線を描画するデリゲート
     class ScheduleCellDelegate : public QStyledItemDelegate
     {
     public:
         // 描画対象の時間割テーブルを親として受け取る
-        explicit ScheduleCellDelegate(QObject *parent = nullptr)
+        explicit ScheduleCellDelegate(QTableWidget *parent)
             : QStyledItemDelegate(parent)
         {
         }
@@ -233,12 +260,7 @@ namespace
             const QStyleOptionViewItem &option,
             const QModelIndex &index) const override
         {
-            const QObject *table = parent();
-            if (table == nullptr)
-            {
-                QStyledItemDelegate::paint(painter, option, index);
-                return;
-            }
+            const auto *table = static_cast<const QTableWidget *>(parent());
 
             QStyleOptionViewItem itemOption(option);
             initStyleOption(&itemOption, index);
@@ -258,32 +280,17 @@ namespace
                     ? "scheduleOddRowTextColor"
                     : "scheduleTextColor",
                 QColor(0, 0, 0));
-            itemOption.palette.setColor(QPalette::Text, textColor);
+            QColor displayTextColor = textColor;
 
-            if (selected)
-            {
-                const QColor selectedCellColor = scheduleColorProperty(
-                    table,
-                    "scheduleSelectedCellColor",
-                    QColor(30, 58, 138));
-                itemOption.palette.setColor(QPalette::Highlight, selectedCellColor);
-                itemOption.palette.setColor(
-                    QPalette::HighlightedText,
-                    scheduleColorProperty(
-                        table,
-                        "scheduleSelectedCellTextColor",
-                        QColor(Qt::white)));
-            }
-
-            if (!selected && sameStudent && !overCapacity)
+            if (sameStudent && !overCapacity)
             {
                 itemOption.backgroundBrush = QBrush(sameStudentColor);
             }
-            else if (!selected && cellBackground.style() != Qt::NoBrush)
+            else if (cellBackground.style() != Qt::NoBrush)
             {
                 itemOption.backgroundBrush = cellBackground;
             }
-            else if (oddDisplayRow && !selected)
+            else if (oddDisplayRow)
             {
                 itemOption.backgroundBrush = QBrush(
                     scheduleColorProperty(
@@ -291,6 +298,21 @@ namespace
                         "scheduleOddRowColor",
                         QColor(244, 244, 244)));
             }
+
+            QColor selectionColor;
+            if (selected)
+            {
+                // Qtの選択背景と左端のマーカーを抑え、元の背景に選択色を重ねる。
+                itemOption.state &= ~(QStyle::State_Selected | QStyle::State_HasFocus | QStyle::State_MouseOver);
+                selectionColor = scheduleColorProperty(table, "scheduleSelectedCellColor", QColor("#1e3a8a"));
+                const QColor base = itemOption.backgroundBrush.style() == Qt::NoBrush
+                    ? itemOption.palette.color(QPalette::Base)
+                    : itemOption.backgroundBrush.color();
+                const QColor background = tintedScheduleBackground(base, selectionColor);
+                itemOption.backgroundBrush = QBrush(background);
+                displayTextColor = scheduleColorProperty(table, "scheduleSelectedCellTextColor", Qt::black);
+            }
+            itemOption.palette.setColor(QPalette::Text, displayTextColor);
 
             const QWidget *widget = itemOption.widget;
             QStyle *style = widget != nullptr
@@ -302,15 +324,15 @@ namespace
                 painter,
                 widget);
 
-            // 定員超過と選択・関連表示が重なるときは右端の帯で両方を示す。
-            if (overCapacity && (selected || sameStudent))
+            // 定員超過の背景と同一生徒の強調が重なる場合は、右端に同一生徒の色を残す。
+            if (overCapacity && sameStudent)
             {
                 constexpr int stripeWidth = 4;
                 const QRect stripe(option.rect.right() - stripeWidth - 2,
                                    option.rect.top() + 2, stripeWidth,
                                    option.rect.height() - 4);
                 painter->fillRect(stripe.intersected(option.rect),
-                                  selected ? cellBackground.color() : sameStudentColor);
+                                  sameStudentColor);
             }
 
             drawScheduleLines(
@@ -319,6 +341,11 @@ namespace
                 option.rect,
                 isDayEndColumn(table, index.column()),
                 isPeriodEndRow(table, index.row()));
+
+            if (selected)
+            {
+                drawScheduleSelectionBorder(painter, option.rect, index, table->selectionModel(), selectionColor);
+            }
         }
 
     private:
@@ -379,6 +406,10 @@ void MainWindow::setupScheduleTab()
         new ScheduleHeaderView(Qt::Horizontal, ui->scheduleTable));
     ui->scheduleTable->setVerticalHeader(
         new ScheduleHeaderView(Qt::Vertical, ui->scheduleTable));
+
+    // 選択が変わると、選択されたままの隣接セルでも枠の有無が変わる。
+    connect(ui->scheduleTable->selectionModel(), &QItemSelectionModel::selectionChanged,
+            ui->scheduleTable->viewport(), qOverload<>(&QWidget::update));
 
     ui->scheduleTable->horizontalHeader()->setSectionsClickable(false);
     ui->scheduleTable->verticalHeader()->setSectionsClickable(false);
