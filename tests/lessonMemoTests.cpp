@@ -87,11 +87,11 @@ struct LocalLaunchTest
     static QByteArray canonical(const MainWindow &window) { return window.scheduleToJson().toUtf8(); }
     static void makeHistory(MainWindow &window)
     {
-        window.undoStack.append(CellEditCommand{});
-        window.redoStack.append(CellEditCommand{});
+        window.history.append({ScheduleSnapshot(window.currentWeek)});
+        window.historyIndex = 0;
         window.scheduleEditConfirmOnHistoryClear = 1;
     }
-    static bool hasHistory(const MainWindow &window) { return !window.undoStack.isEmpty() || !window.redoStack.isEmpty(); }
+    static bool hasHistory(const MainWindow &window) { return !window.history.isEmpty(); }
     static void holdInput(MainWindow &window) { window.heldScheduleInput = true; }
     static bool hasHeldInput(const MainWindow &window) { return window.heldScheduleInput; }
     static QString lastFolder(const MainWindow &window)
@@ -196,6 +196,12 @@ void answerDialog(QMessageBox::StandardButton answer)
     });
 }
 
+}
+
+#include "scheduleOperationsTests.h"
+
+namespace
+{
 QJsonArray studentSubjects(const QString &path)
 {
     const auto groups = QJsonDocument::fromJson(read(path)).object().value("gradeStudents").toArray();
@@ -2127,6 +2133,15 @@ int runIsolated(const QStringList &arguments)
     put(weekPath, oldSchedule("2026-09-07"));
     put(nextWeekPath, oldSchedule("2026-09-14"));
 
+    if (arguments.contains("--schedule-operations") || arguments.contains("--schedule-benchmark"))
+    {
+        MainWindow window(weekPath, nullptr, base + "/local");
+        window.show();
+        QApplication::processEvents();
+        if (arguments.contains("--schedule-benchmark")) ScheduleOperationsTest::benchmark(window, arguments);
+        else ScheduleOperationsTest::exercise(window, weekPath, nextWeekPath);
+        return 0;
+    }
     if (arguments.contains("--shared-session"))
     {
         exerciseSharedSession(base, weekPath);

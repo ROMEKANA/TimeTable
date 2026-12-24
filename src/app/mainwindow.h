@@ -7,6 +7,7 @@
 #include "localdata.h"
 #include "../schedule/scheduleWeek.h"
 #include "studentListPrint.h"
+#include "guidanceReportPrint.h"
 #include "salaryCalculation.h"
 #include "salarySettings.h"
 #include "scheduleCapacity.h"
@@ -56,12 +57,36 @@ struct TeacherScheduleBlock
     QVector<LessonRecord> entries;
 };
 
-struct CellEditCommand
+// 座標は各スナップショットの表内でのみ使用する（行、列の順）。
+using ScheduleCell = QPair<int, int>;
+using ScheduleCells = QVector<ScheduleCell>;
+
+struct ScheduleSnapshot
 {
-    int row;
-    int column;
-    LessonData before;
-    LessonData after;
+    QStringList days, periods;
+    decltype(ScheduleWeek::columns) columns;
+
+    explicit ScheduleSnapshot(const ScheduleWeek &week)
+        : days(week.days), periods(week.periods), columns(week.columns) {}
+
+    bool matches(const ScheduleWeek &week) const
+    {
+        return days == week.days && periods == week.periods && columns == week.columns;
+    }
+};
+
+struct ScheduleHistoryEntry
+{
+    ScheduleSnapshot state;
+    ScheduleCells before, after;
+    bool structural = false;
+};
+
+struct PendingScheduleCut
+{
+    QString token;
+    ScheduleCells cells;
+    QMap<StudentSchedule::Student, QStringList> notices;
 };
 
 struct StudentSubjectData
@@ -133,6 +158,7 @@ private:
     friend struct EditModeTest;
     friend struct ReportOutputTest;
     friend struct LocalLaunchTest;
+    friend struct ScheduleOperationsTest;
 
     using EditorSaveResult = EditorSave::Result;
 
@@ -163,8 +189,35 @@ private:
     QVector<TeacherData> teachers;
 
 
-    QVector<CellEditCommand> undoStack;
-    QVector<CellEditCommand> redoStack;
+    QVector<ScheduleHistoryEntry> history;
+    qsizetype historyIndex = -1;
+    PendingScheduleCut pendingCut;
+    ScheduleCells selection;
+    ScheduleCell anchor{-1, -1};
+    ScheduleCell dragStart{-1, -1};
+    ScheduleCell selectionCursor{-1, -1};
+    bool rejectedPress = false;
+    bool editingRange = false;
+    int clipboardCount = 0;
+    void commitSchedule(const ScheduleWeek &candidate, const ScheduleCells &before, const ScheduleCells &after,
+                        bool structural = false, bool replaceWeek = false);
+    void applySnapshot(const ScheduleSnapshot &state, const ScheduleCells &cells, bool structural, bool replaceWeek);
+    void moveHistory(int delta);
+    void refreshScheduleCells(const ScheduleCells &cells);
+    void selectSchedule(ScheduleCells cells, ScheduleCell current, bool reload = true);
+    bool changeSelection(ScheduleCells cells, ScheduleCell current, bool extend = false);
+    void loadScheduleEditor();
+    bool scheduleInput(QObject *object, QEvent *event);
+    enum class CellOperation { Copy, Cut, Paste, Clear };
+    void editSelection(CellOperation operation);
+    void refreshClipboard();
+    int periodCapacity(const QVector<LessonData> &lessons) const;
+    void removeColumn(int column);
+    void renameColumn(int column, const QString &name);
+    void copyScheduleFrom(const QString &fileName);
+    const LessonData &lessonAt(const ScheduleWeek &week, ScheduleCell cell) const;
+    LessonData &mutableLesson(ScheduleWeek &week, ScheduleCell cell) const;
+
     QDate startupScheduleMonday;
     QString startupScheduleFilePath;
 
@@ -329,13 +382,12 @@ private:
     Qt::MouseButtons editIdlePressedButtons = Qt::NoButton;
 
     QString scheduleBaseline; // 読み込んだ週または最後に保存した週の、画面と同じ形式の内容
-    qsizetype pendingSentStudentCutDepth = 0; // 送信済み授業を講師間で移動するときの切り取り履歴位置。
     QString activeSchedulePath;
     bool lastScheduleLoadCreated = false;
     mutable SafeStorage safeStorage{QCoreApplication::applicationDirPath()};
     bool masterLoadFailed = false;
     bool readDataFile(const QString &path, QByteArray *bytes, bool updateBaseline = true) const; // バックアップと検証を行って読み込む
-    bool writeDataFile(const QString &path, const QByteArray &bytes); // 安全に保存し失敗理由を通知する
+    bool writeDataFile(const QString &path, const QByteArray &bytes, bool requireNew = false); // 安全に保存し失敗理由を通知する
     QString currentSchedulePath() const; // 開いている時間割の保存先を返す
     bool validateSalarySources(const QString &teacherName, const QDate &month) const; // 給与集計前に破損週と不完全授業を検出する
     void openInFileExplorer(const QString &path, bool selectFile, const QString &failureMessage);
@@ -425,7 +477,6 @@ private:
     QString cellTextFromData(const LessonData &lesson) const; // 授業データからセル表示用テキストを作る
     QVector<LessonRecord> scheduleEntries() const; // 現在の時間割から空でない授業一覧を作る
 
-    QString lessonToJson(int row, int column) const; // 指定セルの授業データをコピー用JSONへ変換する
 
     // schedule storage
     std::optional<ScheduleWeek> scheduleWeekFor(const QDate &monday) const; // 画面を切り替えず指定週のデータを取得する
@@ -457,11 +508,9 @@ private:
     // undo
     void undoCellEdit(); // セル編集を1つ元に戻す
     void redoCellEdit(); // 元に戻したセル編集をやり直す
-    bool lessonDataEquals(const LessonData &a, const LessonData &b) const; // 2つの授業データが同じか比較する
 
     bool setLessonAtCell(int row, int column, const LessonData &lesson); // 指定セルへ授業データを直接設定する
 
-    void pushCellEdit(int row, int column, const LessonData &before, const LessonData &after); // セル編集履歴をundoスタックへ追加する
 
     void clearCellEditHistory(); // undoとredoの履歴を消す
     bool confirmClearCellEditHistory(const QString &operationName, int warningEnabled = -1); // 設定に応じて履歴が消える操作の確認を取る
@@ -566,6 +615,18 @@ private:
     void exportSalaryStatementPdf(); // 給与支払明細書をPDFファイルへ出力する
     void showGuidanceReportPrintPreview(); // 指導報告書の印刷プレビューを表示する
     void showSelectedCellGuidanceReportPrintPreview(); // 選択セルの内容で指導報告書を表示する
+    void showCellMenu(const QPoint &position);
+    void showTeacherMenu(int column, const QPoint &position);
+    int personRow(const QString &name, const QString &grade = {}) const;
+    void showPerson(const QString &name, const QString &grade = {});
+    void printTeacherColumn(int column, bool preview);
+    QVector<GuidanceReportPrint::Input> selectedReports() const;
+    GuidanceReportPrint::Style guidanceStyle() const;
+    void outputReports(bool preview);
+    // 実機に送信せず、印刷ダイアログの取消と選択した出力先を試験できるようにする。
+    std::function<bool(QPrinter &)> selectPrinter;
+    void outputSelection(const QString &title, bool preview, const std::function<bool(QPrinter *)> &render);
+    void execCheckedPreview(QPrintPreviewDialog &preview, const std::function<bool(QPrinter *)> &render);
     void printSelectedCellGuidanceReport(); // 選択セルの指導報告書を印刷ダイアログから印刷する
     TeacherPay::Rates salaryRatesFor(const QString &teacherName) const;
     std::optional<SalaryCalculation::Days> salaryDaySummaries(const QString &teacherName, const QDate &month) const;
@@ -576,9 +637,9 @@ private:
     void copyStudentScheduleToClipboard(); // 生徒予定表を選択してクリップボードへコピーする
     void copyStudentScheduleForDateRangeToClipboard(); // 期間を指定した生徒予定表をコピーする
     void renderScheduleForPrint(QPrinter *printer); // 時間割表をプリンタへ描画する
-    void renderTeacherDailyReportForPrint(QPrinter *printer, const QString &teacherName, const QDate &date); // 講師向け授業一覧をプリンタへ描画する
+    bool renderTeacherDailyReportForPrint(QPrinter *printer, const QString &teacherName, const QDate &date); // 講師向け授業一覧をプリンタへ描画する
     void renderSalaryStatementForPrint(QPrinter *printer, const QString &teacherName, const QDate &month, const QVector<int> &deductions, const QVector<TeacherDailyPayData> &dailyPays); // 給与支払明細書をプリンタへ描画する
-    void renderGuidanceReportFormatForPrint(QPrinter *printer, const QString &grade, const QString &studentName, const QString &subjectName, const QStringList &materialNames); // 指導報告書フォーマットをプリンタへ描画する
+    bool renderGuidanceReportFormatForPrint(QPrinter *printer, const QString &grade, const QString &studentName, const QString &subjectName, const QStringList &materialNames); // 指導報告書フォーマットをプリンタへ描画する
     bool findStudentData(const QString &grade, const QString &studentName, StudentData *student) const; // 学年と名前から生徒データを探す
     bool findTeacherData(const QString &teacherName, TeacherData *teacher) const; // 名前から講師データを探す
     QString studentNameWithHonorific(const QString &grade, const QString &studentName, bool insertSpace) const; // 設定に従って生徒名に敬称を付ける

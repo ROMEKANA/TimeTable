@@ -250,6 +250,12 @@ SafeStorage::SafeStorage(const QString &baseDirectory)
 {
 }
 
+// 週と枠数の検証を通った読み込み内容だけを次回保存の照合基準にする。
+void SafeStorage::acceptRead(const QString &path, const QByteArray &bytes)
+{
+    fingerprints[QFileInfo(path).absoluteFilePath()] = digest(bytes);
+}
+
 bool SafeStorage::read(const QString &path, QByteArray *bytes, QString *error, bool updateBaseline)
 {
     const QString absolute = QFileInfo(path).absoluteFilePath();
@@ -288,7 +294,7 @@ bool SafeStorage::read(const QString &path, QByteArray *bytes, QString *error, b
     return true;
 }
 
-bool SafeStorage::write(const QString &path, const QByteArray &bytes, QString *error)
+bool SafeStorage::write(const QString &path, const QByteArray &bytes, QString *error, bool requireNew)
 {
     const QString absolute = QFileInfo(path).absoluteFilePath();
     if (blockedFiles.contains(absolute) || !DataIntegrity::validDocument(bytes, documentKind(absolute)))
@@ -310,6 +316,12 @@ bool SafeStorage::write(const QString &path, const QByteArray &bytes, QString *e
     QFile original(absolute);
     if (original.exists())
     {
+        // 新規作成の確認後に別の端末が作ったファイルは、以前の指紋と同じでも保護する。
+        if (requireNew)
+        {
+            *error = "確認後に保存先が作成されました。内容を確認してください。\n" + absolute;
+            return false;
+        }
         if (!original.open(QIODevice::ReadOnly))
         {
             *error = "上書き前のファイルを読み込めません: " + absolute;

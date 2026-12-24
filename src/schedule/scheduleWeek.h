@@ -8,6 +8,11 @@ struct TeacherColumn
 {
     QString teacherName;
     QVector<QVector<LessonData>> lessons;
+
+    bool operator==(const TeacherColumn &other) const
+    {
+        return teacherName == other.teacherName && lessons == other.lessons;
+    }
 };
 
 // 1週間で同時に読み込む、曜日・時限の見出しと授業・送信済み情報。

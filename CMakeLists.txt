@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TimeTable VERSION 0.4.06 LANGUAGES CXX)
+project(TimeTable VERSION 0.4.07 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -64,6 +64,7 @@ set(TIMETABLE_WINDOW_SOURCES
     src/manual/manualdocument.cpp
     src/manual/manualdocument.h
     src/schedule/undo.cpp
+    src/schedule/scheduleOperations.cpp
 )
 
 qt_add_executable(TimeTable WIN32 MACOSX_BUNDLE src/app/main.cpp src/app/localLaunch.cpp src/shared/sharedSession.cpp ${TIMETABLE_WINDOW_SOURCES})
@@ -213,6 +214,7 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     qt_add_resources(LessonMemoTests "shared_status_cases" PREFIX "/fixtures" BASE "tests" FILES tests/sharedStatusCases.json)
     qt_add_resources(LessonMemoTests "manual_test_image"
         PREFIX "/manual/images" BASE "tests" FILES tests/manualTestImage.ppm)
+    add_test(NAME schedule-operations COMMAND LessonMemoTests --schedule-operations)
     add_test(NAME lesson-memo COMMAND LessonMemoTests)
     add_test(NAME tab-navigation COMMAND LessonMemoTests --tab-navigation --diagnose-tabs)
     add_test(NAME settings COMMAND LessonMemoTests --settings)
@@ -228,12 +230,12 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME manual COMMAND LessonMemoTests --manual)
     add_test(NAME shared-session COMMAND LessonMemoTests --shared-session)
     add_test(NAME local-launch COMMAND LessonMemoTests --local-launch)
-    set_tests_properties(lesson-memo tab-navigation settings edit-mode student-schedule-sending salary report-output week-storage student-list-print pdf-export local-data shared-session manual
+    set_tests_properties(schedule-operations lesson-memo tab-navigation settings edit-mode student-schedule-sending salary report-output week-storage student-list-print pdf-export local-data shared-session manual
         local-launch guidance-report-pdf PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
     if(WIN32)
         # Windowsのoffscreenプラグインへシステムフォントの場所を渡す。
-        set_property(TEST salary report-output student-list-print pdf-export guidance-report-pdf manual APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+        set_property(TEST schedule-operations salary report-output student-list-print pdf-export guidance-report-pdf manual APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
         add_test(NAME updater-safety COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updaterSafetyTests.ps1")
         add_test(NAME production-deploy COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/productionDeployTests.ps1")
     endif()

@@ -352,10 +352,10 @@ void MainWindow::showTeacherDailyPrintPreview()
     QPrintPreviewDialog preview(&printer, this);
     preview.setWindowTitle("講師向け授業一覧 - 印刷プレビュー");
 
-    execPrintPreview(preview,
+    execCheckedPreview(preview,
         [this, teacherName, date](QPrinter *previewPrinter)
         {
-            renderTeacherDailyReportForPrint(previewPrinter, teacherName, date);
+            return renderTeacherDailyReportForPrint(previewPrinter, teacherName, date);
         });
 
 }
@@ -377,10 +377,10 @@ void MainWindow::showGuidanceReportPrintPreview()
     QPrintPreviewDialog preview(&printer, this);
     preview.setWindowTitle("指導報告書 - 印刷プレビュー");
 
-    execPrintPreview(preview,
+    execCheckedPreview(preview,
         [this, selection = *selection](QPrinter *previewPrinter)
         {
-            renderGuidanceReportFormatForPrint(
+            return renderGuidanceReportFormatForPrint(
                 previewPrinter,
                 selection.grade,
                 selection.studentName,
@@ -391,128 +391,94 @@ void MainWindow::showGuidanceReportPrintPreview()
 }
 
 // 選択中セルの授業で指導報告書の印刷プレビューを表示する
+// 右クリックとダブルクリックは同じプリンター選択を通す。
+void MainWindow::outputSelection(const QString &title, bool preview, const std::function<bool(QPrinter *)> &render)
+{
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), QPageLayout::Portrait, QMarginsF(8, 8, 8, 8)));
+    printer.setDocName(title);
+    if (preview)
+    {
+        QPrintPreviewDialog dialog(&printer, this);
+        dialog.setWindowTitle(title + " - 印刷プレビュー");
+        execCheckedPreview(dialog, render);
+        return;
+    }
+    if (selectPrinter)
+    {
+        if (!selectPrinter(printer)) return;
+    }
+    else
+    {
+        QPrintDialog dialog(&printer, this);
+        dialog.setWindowTitle(title + " - 印刷");
+        dialog.setOption(QAbstractPrintDialog::PrintPageRange, false);
+        if (dialog.exec() != QDialog::Accepted) return;
+    }
+    if (printer.outputFormat() == QPrinter::PdfFormat && !printer.outputFileName().isEmpty())
+    {
+        const QString path = printer.outputFileName();
+        if (renderPdfToFile(&printer, path, render))
+        {
+            showPdfOutputLocation({path}, "PDFを保存しました", PdfOutputSettings::OpenAfterExport);
+            return;
+        }
+    }
+    else if (render(&printer)) return;
+    QMessageBox::warning(this, "印刷エラー", title + "を出力できませんでした。出力済みのページを確認してください。");
+}
+
+void MainWindow::printTeacherColumn(int column, bool preview)
+{
+    if (!isValidCellIndex(0, column) || !currentWeek.monday.isValid() || !updateCell()) return;
+    const int day = dayIndexFromColumn(column);
+    const int offset = DataIntegrity::calendarDayOffset(currentWeek.days.at(day));
+    const auto name = currentWeek.columns.at(day).at(teacherIndexFromColumn(column)).teacherName.trimmed();
+    if (name.isEmpty() || offset < 0) return;
+    const auto date = currentWeek.monday.addDays(offset);
+    outputSelection(QString("講師用予定表 %1 %2").arg(date.toString(Qt::ISODate), name), preview, [this, name, date](QPrinter *printer)
+    {
+        return renderTeacherDailyReportForPrint(printer, name, date);
+    });
+}
+
+// 同じ生徒・教科でもセルごとに1枚。プレビューの再描画では再収集しない。
+QVector<GuidanceReportPrint::Input> MainWindow::selectedReports() const
+{
+    QVector<GuidanceReportPrint::Input> pages;
+    for (const auto &cell : selection)
+    {
+        const auto &lesson = lessonAt(currentWeek, cell);
+        const auto &grade = lesson.studentGrade;
+        const auto &name = lesson.studentName;
+        if (grade.trimmed().isEmpty() || lessonDataIsIncomplete(name, lesson.subject)) continue;
+        pages.append({grade, studentNameWithHonorific(grade, name, true), lesson.subject,
+                      materialNamesForStudentSubject(grade, name, lesson.subject).mid(0, 3)});
+    }
+    return pages;
+}
+
+void MainWindow::outputReports(bool preview)
+{
+    if (!updateCell()) return;
+    const auto pages = selectedReports();
+    if (pages.isEmpty()) return;
+    outputSelection("指導報告書", preview, [pages, style = guidanceStyle()](QPrinter *printer)
+    {
+        return GuidanceReportPrint::renderPages(printer, pages, style);
+    });
+}
+
 void MainWindow::showSelectedCellGuidanceReportPrintPreview()
 {
-    if (!updateCell()) return;
-
-    const int row = ui->scheduleTable->currentRow();
-    const int column = ui->scheduleTable->currentColumn();
-
-    if (!isValidCellIndex(row, column))
-    {
-        statusBar()->showMessage("指導報告書を作成するセルを選択してください", 2000);
-        return;
-    }
-
-    const int dayIndex = dayIndexFromColumn(column);
-    const int teacherIndex = teacherIndexFromColumn(column);
-    const int periodIndex = periodIndexFromTableRow(row);
-    const int studentIndex = studentIndexFromTableRow(row);
-    const LessonData lesson =
-        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
-
-    QStringList materialNames;
-
-    if (!lessonDataIsEmpty(lesson) && !lesson.studentName.trimmed().isEmpty())
-    {
-        materialNames =
-            materialNamesForStudentSubject(
-                lesson.studentGrade,
-                lesson.studentName,
-                lesson.subject);
-    }
-
-    while (materialNames.size() > 3)
-    {
-        materialNames.removeLast();
-    }
-
-    QPrinter printer(QPrinter::HighResolution);
-    printer.setPageLayout(
-        QPageLayout(
-            QPageSize(QPageSize::A4),
-            QPageLayout::Portrait,
-            QMarginsF(8, 8, 8, 8)));
-    printer.setDocName("指導報告書");
-
-    QPrintPreviewDialog preview(&printer, this);
-    preview.setWindowTitle("指導報告書 - 印刷プレビュー");
-
-    execPrintPreview(preview,
-        [this, lesson, materialNames](QPrinter *previewPrinter)
-        {
-            renderGuidanceReportFormatForPrint(
-                previewPrinter,
-                lesson.studentGrade,
-                lesson.studentName,
-                lesson.subject,
-                materialNames);
-        });
-
+    outputReports(true);
 }
 
-// 選択中セルの授業で指導報告書の印刷画面を開く
 void MainWindow::printSelectedCellGuidanceReport()
 {
-    if (!updateCell()) return;
-
-    const int row = ui->scheduleTable->currentRow();
-    const int column = ui->scheduleTable->currentColumn();
-
-    if (!isValidCellIndex(row, column))
-    {
-        statusBar()->showMessage("指導報告書を印刷するセルを選択してください", 2000);
-        return;
-    }
-
-    const int dayIndex = dayIndexFromColumn(column);
-    const int teacherIndex = teacherIndexFromColumn(column);
-    const int periodIndex = periodIndexFromTableRow(row);
-    const int studentIndex = studentIndexFromTableRow(row);
-    const LessonData lesson =
-        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
-
-    QStringList materialNames;
-
-    if (!lessonDataIsEmpty(lesson) && !lesson.studentName.trimmed().isEmpty())
-    {
-        materialNames =
-            materialNamesForStudentSubject(
-                lesson.studentGrade,
-                lesson.studentName,
-                lesson.subject);
-    }
-
-    while (materialNames.size() > 3)
-    {
-        materialNames.removeLast();
-    }
-
-    QPrinter printer(QPrinter::HighResolution);
-    printer.setPageLayout(
-        QPageLayout(
-            QPageSize(QPageSize::A4),
-            QPageLayout::Portrait,
-            QMarginsF(8, 8, 8, 8)));
-    printer.setDocName("指導報告書");
-
-    QPrintDialog printDialog(&printer, this);
-    printDialog.setWindowTitle("指導報告書 - 印刷");
-
-    if (printDialog.exec() != QDialog::Accepted)
-    {
-        return;
-    }
-
-    renderGuidanceReportFormatForPrint(
-        &printer,
-        lesson.studentGrade,
-        lesson.studentName,
-        lesson.subject,
-        materialNames);
+    outputReports(false);
 }
 
-// 作成した予定表を指定の出力欄へ表示し、同じ文面をクリップボードへコピーする。
 void MainWindow::showStudentScheduleOutput(const QString &text, QTextEdit *output)
 {
     QApplication::clipboard()->setText(text);
@@ -1471,7 +1437,7 @@ QVector<TeacherScheduleBlock> MainWindow::teacherScheduleBlocks(
 
     for (const LessonRecord &entry : entries)
     {
-        if (entry.date == date && entry.teacherName == teacherName)
+        if (entry.date == date && entry.teacherName.trimmed() == teacherName.trimmed())
         {
             teacherEntries.append(entry);
         }
@@ -1623,18 +1589,14 @@ QString MainWindow::teacherScheduleText(
 }
 
 // 講師の日別授業一覧を印刷デバイスへ描画する
-void MainWindow::renderTeacherDailyReportForPrint(
+bool MainWindow::renderTeacherDailyReportForPrint(
     QPrinter *printer,
     const QString &teacherName,
     const QDate &date)
 {
+    if (!printer || !printer->isValid()) return false;
     QPainter painter(printer);
-
-    if (!painter.isActive())
-    {
-        return;
-    }
-
+    if (!painter.isActive()) return false;
     const auto blocks = teacherScheduleBlocks(teacherName, date, teacherScheduleIncludeEmptySlots != 0);
     TeacherDailyReportPrint::Report report{teacherName, date, {}};
     report.blocks.reserve(blocks.size());
@@ -1726,12 +1688,14 @@ void MainWindow::renderTeacherDailyReportForPrint(
         report.blocks.append(std::move(input));
     }
 
-    TeacherDailyReportPrint::render(printer, painter, report,
+    const bool ok = TeacherDailyReportPrint::render(printer, painter, report,
         {teacherScheduleBlocksPerPage, teacherScheduleFontPointSize, teacherScheduleOneLessonPerLine != 0});
+    if (!ok) printer->abort();
+    return painter.end() && ok && printer->printerState() != QPrinter::Error && printer->printerState() != QPrinter::Aborted;
 }
 
 // 1件分の指導報告書様式を印刷デバイスへ描画する
-void MainWindow::renderGuidanceReportFormatForPrint(
+bool MainWindow::renderGuidanceReportFormatForPrint(
     QPrinter *printer,
     const QString &grade,
     const QString &studentName,
@@ -1739,12 +1703,16 @@ void MainWindow::renderGuidanceReportFormatForPrint(
     const QStringList &materialNames)
 {
     const GuidanceReportPrint::Input input{grade, studentNameWithHonorific(grade, studentName, true), subjectName, materialNames};
-    const GuidanceReportPrint::Style style{
+    return GuidanceReportPrint::render(printer, input, guidanceStyle());
+}
+
+GuidanceReportPrint::Style MainWindow::guidanceStyle() const
+{
+    return {
         guidanceReportTitleFontPointSize, guidanceReportInfoFontPointSize, guidanceReportBoldFontPointSize, guidanceReportTextFontPointSize,
         guidanceReportOuterLineWidth, guidanceReportLineWidth, guidanceReportGridLineWidth,
         guidanceReportTitleColor, guidanceReportInfoColor, guidanceReportBoldTextColor, guidanceReportTextColor,
         guidanceReportOuterLineColor, guidanceReportLineColor, guidanceReportGridLineColor};
-    GuidanceReportPrint::render(printer, input, style);
 }
 
 // 時間割全体の講師列数を返す
@@ -1971,7 +1939,7 @@ void MainWindow::drawSchedulePrintHeader(
 
     for (int dayIndex = 0; dayIndex < currentWeek.columns.size(); ++dayIndex)
     {
-        const QVector<TeacherColumn> &daySchedule = currentWeek.columns[dayIndex];
+        const QVector<TeacherColumn> &daySchedule = currentWeek.columns.at(dayIndex);
 
         if (daySchedule.isEmpty())
         {
@@ -2053,7 +2021,7 @@ void MainWindow::drawSchedulePrintBody(
         drawSchedulePrintText(
             painter,
             timeRect.adjusted(3, 2, -3, -2),
-            currentWeek.periods[periodIndex],
+            currentWeek.periods.at(periodIndex),
             Qt::AlignCenter);
 
         for (int studentIndex = 0;
@@ -2070,7 +2038,7 @@ void MainWindow::drawSchedulePrintBody(
 
             for (int dayIndex = 0; dayIndex < currentWeek.columns.size(); ++dayIndex)
             {
-                const QVector<TeacherColumn> &daySchedule = currentWeek.columns[dayIndex];
+                const QVector<TeacherColumn> &daySchedule = currentWeek.columns.at(dayIndex);
 
                 for (int teacherIndex = 0;
                      teacherIndex < daySchedule.size();

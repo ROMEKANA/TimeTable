@@ -172,6 +172,7 @@ void MainWindow::toggleSelectedStudentSchedulesSent()
     for (const QModelIndex &index : selected)
     {
         const auto [grade, name] = studentAt(index);
+        pendingCut.notices.remove({grade, name});
         if (markSent) currentWeek.sentStudents.add(grade, name);
         else currentWeek.sentStudents.remove(grade, name);
         view->model()->setData(index, markSent ? Qt::Checked : Qt::Unchecked, Qt::CheckStateRole);

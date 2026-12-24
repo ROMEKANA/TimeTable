@@ -33,7 +33,8 @@ namespace GuidanceReportPrint
         QString gridLineColor;
     };
 
-    void render(QPrinter *printer, const Input &input, const Style &style);
+    bool renderPages(QPrinter *printer, const QVector<Input> &pages, const Style &style);
+    bool render(QPrinter *printer, const Input &input, const Style &style);
 }
 
 #endif

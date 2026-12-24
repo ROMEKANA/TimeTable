@@ -806,7 +806,7 @@ void MainWindow::showSettingsDialog(int initialTab)
         int removedLessons = 0;
         int removedTeachers = 0;
         for (int d = 0; d < currentWeek.columns.size(); ++d)
-            for (const TeacherColumn &teacher : currentWeek.columns[d])
+            for (const TeacherColumn &teacher : currentWeek.columns.at(d))
             {
                 if (!updatedDays.contains(currentWeek.days.value(d)) && !teacher.teacherName.isEmpty()) ++removedTeachers;
                 for (int p = 0; p < teacher.lessons.size(); ++p)
@@ -824,7 +824,7 @@ void MainWindow::showSettingsDialog(int initialTab)
             const int oldDayIndex = currentWeek.days.indexOf(updatedDays[d]);
             // 列位置ではなく曜日名で照合し、途中の曜日を外しても授業の日付を保つ。
             QVector<TeacherColumn> columns = oldDayIndex >= 0 && oldDayIndex < currentWeek.columns.size()
-                ? currentWeek.columns[oldDayIndex] : QVector<TeacherColumn>{TeacherColumn()};
+                ? currentWeek.columns.at(oldDayIndex) : QVector<TeacherColumn>{TeacherColumn()};
             for (TeacherColumn &teacher : columns)
             {
                 const auto oldLessons = teacher.lessons;
@@ -980,10 +980,10 @@ bool MainWindow::readDataFile(const QString &path, QByteArray *bytes, bool updat
 }
 
 // 書込みの完了を確認し、失敗時は元データを保持する。
-bool MainWindow::writeDataFile(const QString &path, const QByteArray &bytes)
+bool MainWindow::writeDataFile(const QString &path, const QByteArray &bytes, bool requireNew)
 {
     QString error;
-    if (safeStorage.write(path, bytes, &error)) return true;
+    if (safeStorage.write(path, bytes, &error, requireNew)) return true;
     QMessageBox::warning(this, "保存エラー", error);
     return false;
 }

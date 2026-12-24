@@ -211,6 +211,11 @@
              </widget>
             </item>
             <item>
+             <widget class="QLabel" name="scheduleSelectionCount">
+              <property name="text"><string>選択 0 件</string></property>
+             </widget>
+            </item>
+            <item>
              <widget class="QPushButton" name="copyCellButton">
               <property name="text">
                <string>コピー</string>
@@ -220,7 +225,7 @@
             <item>
              <widget class="QPushButton" name="pasteCellButton">
               <property name="text">
-               <string>ペースト</string>
+               <string>貼り付け</string>
               </property>
              </widget>
             </item>
@@ -254,7 +259,7 @@
             <item>
              <widget class="QPushButton" name="undoButton">
               <property name="text">
-               <string>一つ戻る</string>
+               <string>元に戻す</string>
               </property>
              </widget>
             </item>
@@ -1280,39 +1285,27 @@
   </action>
   <action name="actionCopyCell">
    <property name="text">
-    <string>セルのコピー</string>
-   </property>
-   <property name="shortcut">
-    <string>Ctrl+C</string>
+    <string>コピー</string>
    </property>
   </action>
   <action name="actionPasteCell">
    <property name="text">
-    <string>セルをペースト</string>
-   </property>
-   <property name="shortcut">
-    <string>Ctrl+V</string>
+    <string>貼り付け</string>
    </property>
   </action>
   <action name="actionCutCell">
    <property name="text">
-    <string>セルを切り取り</string>
-   </property>
-   <property name="shortcut">
-    <string>Ctrl+X</string>
+    <string>切り取り</string>
    </property>
   </action>
   <action name="actionClearCell">
    <property name="text">
-    <string>セルを空にする</string>
-   </property>
-   <property name="shortcut">
-    <string>Del</string>
+    <string>消去</string>
    </property>
   </action>
   <action name="actionSelectedCellGuidanceReport">
    <property name="text">
-    <string>選択セルの指導報告書</string>
+    <string>印刷をプレビュー</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+D</string>
@@ -1320,18 +1313,12 @@
   </action>
   <action name="actionUndo">
    <property name="text">
-    <string>一つ戻る</string>
-   </property>
-   <property name="shortcut">
-    <string>Ctrl+Z</string>
+    <string>元に戻す</string>
    </property>
   </action>
   <action name="actionRedo">
    <property name="text">
     <string>やり直す</string>
-   </property>
-   <property name="shortcut">
-    <string>Ctrl+Y</string>
    </property>
   </action>
   <action name="actionSetSeparatedGuidanceReportDirectory">

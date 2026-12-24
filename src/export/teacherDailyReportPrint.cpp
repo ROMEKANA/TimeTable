@@ -10,7 +10,7 @@
 #include <QRectF>
 
 // 日別授業一覧をページに配置し、出欠欄と日別合計を描く。
-void TeacherDailyReportPrint::render(QPrinter *printer, QPainter &painter, const Report &report, const Layout &layout)
+bool TeacherDailyReportPrint::render(QPrinter *printer, QPainter &painter, const Report &report, const Layout &layout)
 {
     const QRectF pageRect =
         printer->pageLayout().paintRectPixels(printer->resolution());
@@ -219,7 +219,7 @@ void TeacherDailyReportPrint::render(QPrinter *printer, QPainter &painter, const
             "今日の授業は見つかりませんでした。",
             Qt::AlignCenter);
         drawFooter(area.bottom() - 126 * scale);
-        return;
+        return true;
     }
 
     const qreal headerHeight = 42 * scale;
@@ -235,7 +235,7 @@ void TeacherDailyReportPrint::render(QPrinter *printer, QPainter &painter, const
     {
         if (blockOnPage >= blocksPerPage)
         {
-            printer->newPage();
+            if (!printer->newPage()) return false;
             drawPageHeader();
             y = area.top() + headerHeight;
             blockOnPage = 0;
@@ -248,10 +248,11 @@ void TeacherDailyReportPrint::render(QPrinter *printer, QPainter &painter, const
 
     if (y + footerHeight > area.bottom())
     {
-        printer->newPage();
+        if (!printer->newPage()) return false;
         drawPageHeader();
         y = area.top() + headerHeight;
     }
 
     drawFooter(y);
+    return true;
 }

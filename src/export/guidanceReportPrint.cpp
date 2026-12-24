@@ -28,15 +28,11 @@ namespace
 }
 
 // 見出しと記入欄を、選択した値から1ページの様式へ描画する。
-void GuidanceReportPrint::render(QPrinter *printer, const Input &input, const Style &style)
+namespace GuidanceReportPrint
 {
-    QPainter painter(printer);
-
-    if (!painter.isActive())
-    {
-        return;
-    }
-
+// ページごとの描画状態をジョブに持ち越さない。
+static void renderPage(QPrinter *printer, QPainter &painter, const Input &input, const Style &style)
+{
     painter.setRenderHint(QPainter::Antialiasing, false);
 
     const QRectF pageRect =
@@ -457,4 +453,31 @@ void GuidanceReportPrint::render(QPrinter *printer, const Input &input, const St
 
     drawInputBlock(QRectF(area.left(), blockTop, area.width(), blockHeight));
     drawInputBlock(QRectF(area.left(), blockTop + blockHeight + blockGap, area.width(), blockHeight));
+}
+
+bool renderPages(QPrinter *printer, const QVector<Input> &pages, const Style &style)
+{
+    if (!printer || !printer->isValid() || pages.isEmpty()) return false;
+    QPainter painter;
+    if (!painter.begin(printer)) return false;
+    for (int i = 0; i < pages.size(); ++i)
+    {
+        if ((i && !printer->newPage()) || printer->printerState() == QPrinter::Error ||
+            printer->printerState() == QPrinter::Aborted)
+        {
+            printer->abort();
+            painter.end();
+            return false;
+        }
+        painter.save();
+        renderPage(printer, painter, pages.at(i), style);
+        painter.restore();
+    }
+    return painter.end() && printer->printerState() != QPrinter::Error && printer->printerState() != QPrinter::Aborted;
+}
+
+bool render(QPrinter *printer, const Input &input, const Style &style)
+{
+    return renderPages(printer, {input}, style);
+}
 }

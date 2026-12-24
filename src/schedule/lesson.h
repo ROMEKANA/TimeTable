@@ -11,6 +11,12 @@ struct LessonData
     QString studentGrade;
     QString subject;
     int maxStudents = 0;
+
+    bool operator==(const LessonData &other) const
+    {
+        return studentName == other.studentName && studentGrade == other.studentGrade &&
+               subject == other.subject && maxStudents == other.maxStudents;
+    }
 };
 
 struct LessonRecord

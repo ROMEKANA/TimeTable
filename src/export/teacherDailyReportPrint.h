@@ -44,7 +44,7 @@ namespace TeacherDailyReportPrint
         bool oneLessonPerLine;
     };
 
-    void render(QPrinter *printer, QPainter &painter, const Report &report, const Layout &layout);
+    bool render(QPrinter *printer, QPainter &painter, const Report &report, const Layout &layout);
 }
 
 #endif

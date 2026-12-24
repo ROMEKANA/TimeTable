@@ -31,9 +31,10 @@ public:
     // 保存元を基準にバックアップの配置先を決める。
     explicit SafeStorage(const QString &baseDirectory);
     // 読み込み前のバックアップと検証が成功したときだけ内容を返す。
+    void acceptRead(const QString &path, const QByteArray &bytes);
     bool read(const QString &path, QByteArray *bytes, QString *error, bool updateBaseline = true);
     // 読込失敗・外部変更を拒否し、上書き前に退避してから保存する。
-    bool write(const QString &path, const QByteArray &bytes, QString *error);
+    bool write(const QString &path, const QByteArray &bytes, QString *error, bool requireNew = false);
     // バックアップからの復元先を退避し、安全に置換できる状態へする。
     bool prepareRestoreTarget(const QString &path, QString *error);
     // 構造変更前の未保存データを世代バックアップへ保存する。

@@ -16,25 +16,31 @@
 // Qtのプレビューから実際のPDFファイルへの保存が選ばれたときだけ、安全な保存処理を通す。
 void MainWindow::execPrintPreview(QPrintPreviewDialog &preview, const std::function<void(QPrinter *)> &render)
 {
+    execCheckedPreview(preview, [render](QPrinter *printer)
+    {
+        render(printer);
+        return true;
+    });
+}
+
+void MainWindow::execCheckedPreview(QPrintPreviewDialog &preview, const std::function<bool(QPrinter *)> &render)
+{
     QString savedPath;
+    bool failed = false;
     const auto connection = connect(&preview, &QPrintPreviewDialog::paintRequested, this, [&](QPrinter *printer)
     {
         const QString path = printer->outputFileName();
         if (printer->outputFormat() != QPrinter::PdfFormat || path.isEmpty())
-        {
-            render(printer);
-            return;
-        }
-
-        if (renderPdfToFile(printer, path, [&](QPrinter *target)
-        {
-            render(target);
-            return true; // 描画結果は一時PDFとプリンターの状態から検証する。
-        }))
+            failed |= !render(printer);
+        else if (renderPdfToFile(printer, path, render))
             savedPath = path;
+        else failed = true;
     });
+
     const int result = preview.exec();
     disconnect(connection);
+    if (failed)
+        QMessageBox::warning(this, "印刷エラー", "描画または出力に失敗しました。再印刷の前に出力済みのページを確認してください。");
     if (result == QDialog::Accepted && !savedPath.isEmpty())
         showPdfOutputLocation({savedPath}, "PDFを保存しました", PdfOutputSettings::OpenAfterExport);
 }

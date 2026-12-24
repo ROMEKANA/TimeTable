@@ -43,9 +43,8 @@ void MainWindow::applyLoadedSchedule(ScheduleWeek loaded, const QString &path)
     currentWeek = std::move(loaded);
     activeSchedulePath = path;
     scheduleBaseline = scheduleToJson();
-
-    renderTable();
     clearCellEditHistory();
+    renderTable();
 }
 
 // 起動時に指定された時間割または今週の時間割を開く
@@ -82,7 +81,6 @@ void MainWindow::loadLatestSchedule()
         activeSchedulePath = scheduleFilePath(currentWeek.monday);
         initializeTable();
         renderTable();
-        clearCellEditHistory();
 
         statusBar()->showMessage(
             currentWeek.monday.toString("yyyy年M月d日") + "の週を新規作成しました",
@@ -95,7 +93,6 @@ void MainWindow::loadLatestSchedule()
             ? "読み込めない時間割をバックアップし、同じ週を新規作成しました"
             : currentWeek.monday.toString("yyyy年M月d日") + "の週を読み込みました",
         lastScheduleLoadCreated ? 4000 : 2000);
-    clearCellEditHistory();
 }
 
 // 読み込めない時間割を退避し、同じ週の空の時間割を保存可能な状態で表示する
@@ -119,7 +116,6 @@ bool MainWindow::createNewScheduleAfterFailedLoad(const QString &filePath, const
     activeSchedulePath = savePath;
     initializeTable();
     renderTable();
-    clearCellEditHistory();
     lastScheduleLoadCreated = true;
     return true;
 }
@@ -138,7 +134,7 @@ bool MainWindow::loadScheduleFromFile(const QDate &monday)
     }
 
     QByteArray bytes;
-    if (!readDataFile(filePath, &bytes)) return createNewScheduleAfterFailedLoad(filePath, targetMonday);
+    if (!readDataFile(filePath, &bytes, false)) return createNewScheduleAfterFailedLoad(filePath, targetMonday);
     auto loaded = ScheduleWeekJson::decode(bytes, MaxStudentPerTeacher);
     if (!loaded || loaded->monday != targetMonday)
     {
@@ -146,6 +142,7 @@ bool MainWindow::loadScheduleFromFile(const QDate &monday)
         return false;
     }
 
+    safeStorage.acceptRead(filePath, bytes);
     applyLoadedSchedule(std::move(*loaded), filePath);
     return true;
 }
@@ -163,7 +160,7 @@ bool MainWindow::loadScheduleFromFilePath(const QString &filePath)
 
     QByteArray bytes;
     QString error;
-    if (!safeStorage.read(filePath, &bytes, &error))
+    if (!safeStorage.read(filePath, &bytes, &error, false))
     {
         QMessageBox::warning(this, "読み込みエラー", error);
         const QDate inferredMonday = QDate::fromString(info.completeBaseName().left(10), "yyyy-MM-dd");
@@ -189,7 +186,10 @@ bool MainWindow::loadScheduleFromFilePath(const QString &filePath)
             return false;
         }
     }
-
+    else
+    {
+        safeStorage.acceptRead(filePath, bytes);
+    }
     applyLoadedSchedule(std::move(*loaded), savePath);
     return true;
 }
@@ -299,7 +299,6 @@ void MainWindow::switchScheduleWeek(const QDate &date)
         activeSchedulePath = scheduleFilePath(targetMonday);
         initializeTable();
         renderTable();
-        clearCellEditHistory();
 
         statusBar()->showMessage(
             currentWeek.monday.toString("yyyy年M月d日") + "の週を新規作成しました",
@@ -312,7 +311,6 @@ void MainWindow::switchScheduleWeek(const QDate &date)
             ? "読み込めない時間割をバックアップし、同じ週を新規作成しました"
             : currentWeek.monday.toString("yyyy年M月d日") + "の週を読み込みました",
         lastScheduleLoadCreated ? 4000 : 2000);
-    clearCellEditHistory();
 }
 
 // 指定日を含む週の月曜日を返す

@@ -1,5 +1,4 @@
 #include "mainwindow.h"
-#include "scheduleWeekJson.h"
 
 #include <QStatusBar>
 
@@ -121,9 +120,13 @@ int MainWindow::lessonMaxStudentsAt(
         return MaxStudentPerTeacher;
     }
 
-    int maxStudents = MaxStudentPerTeacher;
+    return periodCapacity(teacher.lessons[periodIndex]);
+}
 
-    for (const LessonData &lesson : teacher.lessons[periodIndex])
+int MainWindow::periodCapacity(const QVector<LessonData> &lessons) const
+{
+    int maxStudents = MaxStudentPerTeacher;
+    for (const LessonData &lesson : lessons)
     {
         if (!lessonDataIsEmpty(lesson) && lesson.maxStudents > 0)
         {
@@ -235,28 +238,4 @@ void MainWindow::clearChangedStudentSchedules(const QVector<LessonRecord> &befor
 
     const auto changed = StudentSchedule::changedRecipients(before, scheduleEntries(), recipients);
     for (const auto &[grade, name] : changed) currentWeek.sentStudents.remove(grade, name);
-}
-
-// 指定セルの授業データをクリップボード用JSONへ変換する
-QString MainWindow::lessonToJson(int row, int column) const
-{
-    const int dayIndex = dayIndexFromColumn(column);
-    const int teacherIndex = teacherIndexFromColumn(column);
-    const int periodIndex = periodIndexFromTableRow(row);
-    const int studentIndex = studentIndexFromTableRow(row);
-
-    if (dayIndex < 0 || teacherIndex < 0 ||
-        periodIndex < 0 || studentIndex < 0)
-    {
-        return QString();
-    }
-
-    if (periodIndex >= currentWeek.columns[dayIndex][teacherIndex].lessons.size() ||
-        studentIndex >= currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex].size())
-    {
-        return QString();
-    }
-
-    return QString::fromUtf8(ScheduleWeekJson::encodeLesson(
-        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex]));
 }

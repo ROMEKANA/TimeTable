@@ -335,8 +335,17 @@ namespace
         {
         }
 
+        // 日付と講師名の2行のうち下段を使い、列幅変更用の境界は Qt に渡す。
+        int teacherAt(const QPoint &point) const
+        {
+            const int column = logicalIndexAt(point);
+            if (column < 0 || point.y() < viewport()->height() / 2) return -1;
+            const int x = point.x() - sectionViewportPosition(column);
+            const int grip = style()->pixelMetric(QStyle::PM_HeaderGripMargin, nullptr, this);
+            return x > grip && x < sectionSize(column) - grip ? column : -1;
+        }
+
     protected:
-        // 標準ヘッダーを描画したあと罫線を重ねる
         void paintSection(
             QPainter *painter,
             const QRect &rect,
@@ -371,6 +380,8 @@ void MainWindow::setupScheduleTab()
     ui->scheduleTable->setVerticalHeader(
         new ScheduleHeaderView(Qt::Vertical, ui->scheduleTable));
 
+    ui->scheduleTable->horizontalHeader()->setSectionsClickable(false);
+    ui->scheduleTable->verticalHeader()->setSectionsClickable(false);
     scheduleTabConnects();
     loadLatestSchedule();
     updateScheduleEditModeUi();
@@ -392,51 +403,29 @@ void MainWindow::scheduleTabConnects()
         }
     });
 
-    connect(
-        ui->scheduleTable,
-        &QTableWidget::currentCellChanged,
-        this,
-        [this](int row, int column)
-        {
-            loadCell(row, column);
-        });
-    connect(
-        ui->scheduleTable,
-        &QTableWidget::cellClicked,
-        this,
-        [this](int row, int column)
-        {
-            if (scheduleReclickedCell.row() == row && scheduleReclickedCell.column() == column)
-            {
-                scheduleDeselectTimer->start(QApplication::doubleClickInterval());
-            }
-        });
-    connect(
-        ui->scheduleTable,
-        &QTableWidget::cellDoubleClicked,
-        this,
-        [this](int, int)
-        {
-            scheduleDeselectTimer->stop();
-            scheduleReclickedCell = QPersistentModelIndex();
-            printSelectedCellGuidanceReport();
-        });
-    connect(ui->scheduleTable, &QTableWidget::itemSelectionChanged, this, [this]()
+    // プログラムからの単セル移動も同じ入力確定経路を通す。
+    connect(ui->scheduleTable, &QTableWidget::currentCellChanged, this,
+            [this](int row, int column) { loadCell(row, column); });
+    // Qt がキーボードやアクセシビリティ経由で直接更新した選択も取り込む。
+    connect(ui->scheduleTable, &QTableWidget::itemSelectionChanged, this, [this]
     {
-        // Ctrl+Spaceなどで選択だけが解除された場合も、操作終了後に現在位置を解除する。
-        if (!ui->scheduleTable->selectionModel()->hasSelection())
+        QTimer::singleShot(0, this, [this]
         {
-            QTimer::singleShot(0, this, [this]()
-            {
-                if (!scheduleDeselectTimer->isActive() &&
-                    ui->scheduleTable->currentIndex().isValid() &&
-                    !ui->scheduleTable->selectionModel()->hasSelection())
-                {
-                    loadCell(-1, -1);
-                }
-            });
-        }
+            auto *table = ui->scheduleTable;
+            ScheduleCells cells;
+            for (const auto &index : table->selectionModel()->selectedIndexes())
+                cells.append({index.row(), index.column()});
+            std::sort(cells.begin(), cells.end());
+            if (cells != selection) changeSelection(cells, {table->currentRow(), table->currentColumn()});
+        });
     });
+    connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this]
+    {
+        // Windows では自分の書き込み通知が切り取り確定後に届くこともある。
+        if (!QApplication::clipboard()->ownsClipboard()) pendingCut = {};
+        refreshClipboard();
+    });
+    refreshClipboard();
 
     connect(
         ui->applyCellButton,
@@ -541,7 +530,6 @@ void MainWindow::updateScheduleEditModeUi()
         ui->removeTeacherColumnButton,
         ui->renameTeacherColumnButton,
         ui->clearCellButton,
-        ui->pasteCellButton,
         ui->cutCellButton,
         ui->undoButton,
         ui->redoButton,
@@ -571,21 +559,41 @@ void MainWindow::updateScheduleCellActions()
     ui->student1SubjectComboBox->setEnabled(editable);
     ui->lessonMaxStudentsSpinBox->setEnabled(editable);
     ui->applyCellButton->setEnabled(hasCell && (!scheduleEditLocked || ui->student1MemoTextEdit->isEnabled()));
-    ui->copyCellButton->setEnabled(hasCell);
-    ui->cutCellButton->setEnabled(hasCell);
-    ui->pasteCellButton->setEnabled(hasCell);
-    ui->clearCellButton->setEnabled(hasCell);
-    ui->removeTeacherColumnButton->setEnabled(hasCell);
-    ui->renameTeacherColumnButton->setEnabled(hasCell);
-    ui->selectedCellGuidanceReportButton->setEnabled(hasCell);
-    ui->actionCopyCell->setEnabled(hasCell);
-    ui->actionCutCell->setEnabled(hasCell);
-    ui->actionPasteCell->setEnabled(hasCell);
-    ui->actionClearCell->setEnabled(hasCell);
-    ui->actionSelectedCellGuidanceReport->setEnabled(hasCell);
+    const bool valid = currentWeek.monday.isValid();
+    const bool range = valid && !selection.isEmpty();
+    const bool write = range && !scheduleEditLocked;
+    bool occupied = false;
+    bool printable = false;
+    for (const auto &cell : std::as_const(selection))
+    {
+        if (!isValidCellIndex(cell.first, cell.second)) continue;
+        const auto lesson = hasCell && scheduleEditorDirty && !scheduleEditLocked
+            ? scheduleLessonFromEditor() : lessonAt(currentWeek, cell);
+        occupied |= !lessonDataIsEmpty(lesson);
+        printable |= !lesson.studentGrade.trimmed().isEmpty() && !lessonDataIsIncomplete(lesson.studentName, lesson.subject);
+    }
+    ui->scheduleSelectionCount->setText(QString("選択 %1 件").arg(selection.size()));
+    ui->addTeacherColumnButton->setEnabled(editable);
+    ui->copyToThisWeek->setEnabled(valid && !scheduleEditLocked);
+    ui->copySelectedWeekToCurrentWeekButton->setEnabled(valid && !scheduleEditLocked);
+    ui->removeTeacherColumnButton->setEnabled(editable);
+    ui->renameTeacherColumnButton->setEnabled(editable);
+    ui->actionCopyCell->setEnabled(range);
+    ui->actionCutCell->setEnabled(write && occupied);
+    ui->actionPasteCell->setEnabled(write && clipboardCount == selection.size());
+    ui->actionClearCell->setEnabled(write && occupied);
+    ui->actionSelectedCellGuidanceReport->setEnabled(range && printable);
+    ui->copyCellButton->setEnabled(ui->actionCopyCell->isEnabled());
+    ui->cutCellButton->setEnabled(ui->actionCutCell->isEnabled());
+    ui->pasteCellButton->setEnabled(ui->actionPasteCell->isEnabled());
+    ui->pasteCellButton->setToolTip(scheduleEditLocked ? "閲覧モード中は変更できません" :
+        clipboardCount == 0 ? "授業データの形式・学年・生徒・教科・人数を確認してください" :
+        QString("コピー元 %1 件と同じ件数を選択してください").arg(clipboardCount));
+    ui->clearCellButton->setEnabled(ui->actionClearCell->isEnabled());
+    ui->selectedCellGuidanceReportButton->setEnabled(range && printable);
+    updateUndoRedoButtons();
 }
 
-// 閲覧モードから切り替えを案内し、最初に試みた操作は常に中止する。
 bool MainWindow::ensureEditMode(const QString &operationName)
 {
     if (!scheduleEditLocked)
@@ -642,8 +650,13 @@ void MainWindow::renderTable(bool preserveSelection)
 {
     // 表を組み替えている間は、選択シグナルで編集欄を読み書きしない。
     const QSignalBlocker tableSignals(ui->scheduleTable);
+    scheduleDeselectTimer->stop();
+    scheduleReclickedCell = QPersistentModelIndex();
+    dragStart = {-1, -1};
+    const ScheduleCell cursor{ui->scheduleTable->currentRow(), ui->scheduleTable->currentColumn()};
     if (!preserveSelection)
     {
+        selection.clear();
         selectedRow = -1;
         selectedColumn = -1;
         scheduleEditorDirty = false;
@@ -659,7 +672,7 @@ void MainWindow::renderTable(bool preserveSelection)
 
     for (int dayIndex = 0; dayIndex < currentWeek.columns.size(); ++dayIndex)
     {
-        for (int teacherIndex = 0; teacherIndex < currentWeek.columns[dayIndex].size(); ++teacherIndex)
+        for (int teacherIndex = 0; teacherIndex < std::as_const(currentWeek).columns[dayIndex].size(); ++teacherIndex)
         {
             QString dayText;
 
@@ -672,7 +685,7 @@ void MainWindow::renderTable(bool preserveSelection)
             }
 
             const QString teacherName =
-                currentWeek.columns[dayIndex][teacherIndex].teacherName.trimmed();
+                std::as_const(currentWeek).columns[dayIndex][teacherIndex].teacherName.trimmed();
 
             horizontalHeaders << QString("%1\n%2")
                                      .arg(dayText, teacherName.isEmpty() ? "講師未設定" : teacherName);
@@ -700,7 +713,7 @@ void MainWindow::renderTable(bool preserveSelection)
     QVariantList dayEndColumns;
     int firstColumn = 0;
 
-    for (const QVector<TeacherColumn> &daySchedule : currentWeek.columns)
+    for (const QVector<TeacherColumn> &daySchedule : std::as_const(currentWeek.columns))
     {
         firstColumn += daySchedule.size();
 
@@ -772,7 +785,7 @@ void MainWindow::renderTable(bool preserveSelection)
     }
 
     ui->scheduleTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    ui->scheduleTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    ui->scheduleTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
     ui->scheduleTable->setSelectionBehavior(QAbstractItemView::SelectItems);
     ui->scheduleTable->setWordWrap(true);
     ui->scheduleTable->setShowGrid(false);
@@ -796,9 +809,9 @@ void MainWindow::renderTable(bool preserveSelection)
         }
     }
 
-    if (preserveSelection && isValidCellIndex(selectedRow, selectedColumn))
+    if (preserveSelection)
     {
-        ui->scheduleTable->setCurrentCell(selectedRow, selectedColumn, QItemSelectionModel::ClearAndSelect);
+        selectSchedule(selection, cursor, false);
         ui->scheduleTable->horizontalScrollBar()->setValue(horizontalPosition);
         ui->scheduleTable->verticalScrollBar()->setValue(verticalPosition);
         updateSameStudentHighlight();
@@ -811,6 +824,7 @@ void MainWindow::renderTable(bool preserveSelection)
     {
         loadCell(-1, -1);
     }
+    refreshClipboard();
     updateScheduleEditModeUi();
     renderStudentScheduleList();
 }
@@ -818,18 +832,14 @@ void MainWindow::renderTable(bool preserveSelection)
 // 各曜日へ新しい講師列を追加する
 void MainWindow::addTeacherColumn()
 {
-    if (!ensureScheduleEditable("講師の追加"))
+    if (scheduleEditLocked || editingRange || !ensureScheduleEditable("講師の追加"))
     {
         return;
     }
 
+    QScopedValueRollback<bool> guard(editingRange, true);
     const int oldRow = qMax(0, selectedRow);
     if (!updateCell()) return;
-
-    if (!confirmClearCellEditHistory("講師の追加"))
-    {
-        return;
-    }
 
     int dayIndex = dayIndexFromColumn(selectedColumn);
 
@@ -846,41 +856,41 @@ void MainWindow::addTeacherColumn()
     TeacherColumn newColumn;
     initializeTeacherLessons(newColumn);
 
-    currentWeek.columns[dayIndex].append(newColumn);
-
+    ScheduleWeek candidate = currentWeek;
+    candidate.columns[dayIndex].append(newColumn);
+    const int column = firstColumnOfDay(dayIndex) + columnCountOfDay(dayIndex);
+    commitSchedule(candidate, {{oldRow, column - 1}}, {{oldRow, column}}, true);
     renderTable();
-    clearCellEditHistory();
-
-    const int newColumnIndex = firstColumnOfDay(dayIndex) + currentWeek.columns[dayIndex].size() - 1;
-
-    loadCell(oldRow, newColumnIndex);
+    loadCell(oldRow, column);
 }
 
-// 選択中の講師列を確認後に削除する
 void MainWindow::removeTeacherColumn()
 {
-    if (!ensureScheduleEditable("講師の削除"))
-    {
-        return;
-    }
+    removeColumn(selectedColumn);
+}
 
-    const int oldRow = selectedRow;
+// ヘッダーからは選択と独立した列を指定する。
+void MainWindow::removeColumn(int column)
+{
+    if (scheduleEditLocked || editingRange || !isValidCellIndex(0, column)) return;
+    QScopedValueRollback<bool> guard(editingRange, true);
     if (!updateCell()) return;
-
-    if (!confirmClearCellEditHistory("講師の削除"))
+    const int dayIndex = dayIndexFromColumn(column);
+    const int teacherIndex = teacherIndexFromColumn(column);
+    const auto removed = currentWeek.columns.at(dayIndex).at(teacherIndex);
+    const auto original = ScheduleSnapshot(currentWeek);
+    const auto monday = currentWeek.monday;
+    const auto oldSelection = selection;
+    ScheduleWeek candidate = currentWeek;
+    auto &teachers = candidate.columns[dayIndex];
+    teachers.removeAt(teacherIndex);
+    if (teachers.isEmpty())
     {
-        return;
+        TeacherColumn empty;
+        initializeTeacherLessons(empty);
+        teachers.append(empty);
     }
-
-    const int dayIndex = dayIndexFromColumn(selectedColumn);
-    const int teacherIndex = teacherIndexFromColumn(selectedColumn);
-
-    if (dayIndex < 0 || teacherIndex < 0)
-    {
-        return;
-    }
-
-    const TeacherColumn &removed = currentWeek.columns[dayIndex][teacherIndex];
+    if (original.matches(candidate)) return;
     int lessonCount = 0;
     for (const auto &period : removed.lessons)
         for (const LessonData &lesson : period) if (!lessonDataIsEmpty(lesson)) ++lessonCount;
@@ -888,74 +898,36 @@ void MainWindow::removeTeacherColumn()
             QString("%1・%2 の列と授業 %3 件を削除します。続けますか？")
                 .arg(currentWeek.days.value(dayIndex), removed.teacherName).arg(lessonCount),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
-        !backupCurrentSchedule()) return;
+        scheduleEditLocked || currentWeek.monday != monday || !original.matches(currentWeek) ||
+        oldSelection != selection || !backupCurrentSchedule()) return;
 
-    const auto before = sentStudentScheduleEntries();
-    if (currentWeek.columns[dayIndex].size() <= 1)
-    {
-        TeacherColumn &teacher = currentWeek.columns[dayIndex][0];
-        teacher.teacherName.clear();
-        initializeTeacherLessons(teacher);
-
-        clearChangedStudentSchedules(before);
-        renderTable();
-        clearCellEditHistory();
-
-        const int column = firstColumnOfDay(dayIndex);
-        selectedRow = -1;
-        selectedColumn = -1;
-        loadCell(0, column);
-        return;
-    }
-
-    currentWeek.columns[dayIndex].removeAt(teacherIndex);
-
-    clearChangedStudentSchedules(before);
+    const int row = qMax(0, selectedRow);
+    const int next = firstColumnOfDay(dayIndex) + qMin(teacherIndex, int(teachers.size()) - 1);
+    commitSchedule(candidate, {{row, column}}, {{row, next}}, true);
     renderTable();
-    clearCellEditHistory();
-
-    const int newSelectedColumn = firstColumnOfDay(dayIndex);
-    selectedRow = -1;
-    selectedColumn = -1;
-    loadCell(oldRow, newSelectedColumn);
+    loadCell(row, next);
 }
 
-// 選択中の講師列名を編集欄の講師名へ変更する
 void MainWindow::renameTeacherColumn()
 {
-    if (!ensureScheduleEditable("講師名の変更"))
-    {
-        return;
-    }
-
-    if (!updateCell()) return;
-
-    if (!confirmClearCellEditHistory("講師名の変更"))
-    {
-        return;
-    }
-
-    const int oldRow = selectedRow;
-    const int dayIndex = dayIndexFromColumn(selectedColumn);
-    const int teacherIndex = teacherIndexFromColumn(selectedColumn);
-
-    if (dayIndex < 0 || teacherIndex < 0)
-    {
-        return;
-    }
-
-    currentWeek.columns[dayIndex][teacherIndex].teacherName =
-        ui->teacherComboBox->currentText().trimmed();
-
-    const int newColumn = firstColumnOfDay(dayIndex) + teacherIndex;
-
-    renderTable();
-    clearCellEditHistory();
-
-    loadCell(oldRow, newColumn);
+    renameColumn(selectedColumn, ui->teacherComboBox->currentText());
 }
 
-// 行列が現在の時間割データ内の有効なセルか確認する
+void MainWindow::renameColumn(int column, const QString &name)
+{
+    if (scheduleEditLocked || editingRange || !isValidCellIndex(0, column)) return;
+    QScopedValueRollback<bool> guard(editingRange, true);
+    if (!updateCell()) return;
+    ScheduleWeek candidate = currentWeek;
+    auto &teacher = candidate.columns[dayIndexFromColumn(column)][teacherIndexFromColumn(column)];
+    if (teacher.teacherName.trimmed() == name.trimmed()) return;
+    teacher.teacherName = name.trimmed();
+    const int row = qMax(0, selectedRow);
+    commitSchedule(candidate, {{row, column}}, {{row, column}}, true);
+    renderTable();
+    loadCell(row, column);
+}
+
 bool MainWindow::isValidCellIndex(int row, int column)
 {
     if (row < 0 || row >= tableRowCount() ||
@@ -970,15 +942,15 @@ bool MainWindow::isValidCellIndex(int row, int column)
     const int studentIndex = studentIndexFromTableRow(row);
 
     if (dayIndex < 0 || dayIndex >= currentWeek.columns.size() ||
-        teacherIndex < 0 || teacherIndex >= currentWeek.columns[dayIndex].size() ||
+        teacherIndex < 0 || teacherIndex >= std::as_const(currentWeek).columns[dayIndex].size() ||
         periodIndex < 0 || periodIndex >= currentWeek.periods.size() ||
         studentIndex < 0 || studentIndex >= MaxStudentPerTeacher)
     {
         return false;
     }
 
-    if (periodIndex >= currentWeek.columns[dayIndex][teacherIndex].lessons.size() ||
-        studentIndex >= currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex].size())
+    if (periodIndex >= std::as_const(currentWeek).columns[dayIndex][teacherIndex].lessons.size() ||
+        studentIndex >= std::as_const(currentWeek).columns[dayIndex][teacherIndex].lessons[periodIndex].size())
     {
         return false;
     }
@@ -990,38 +962,14 @@ bool MainWindow::isValidCellIndex(int row, int column)
 void MainWindow::loadCell(int row, int column)
 {
     if (switchingScheduleCell) return;
-    const QScopedValueRollback<bool> switching(switchingScheduleCell, true);
-    scheduleDeselectTimer->stop();
-    scheduleReclickedCell = QPersistentModelIndex();
+    const bool valid = isValidCellIndex(row, column);
+    changeSelection(valid ? ScheduleCells{{row, column}} : ScheduleCells{}, {row, column});
+}
 
-    // 同じセルを再表示する場合は、保持中の入力欄をそのまま使う。
-    const bool sameCellWithHeldInput = heldScheduleInput && row == selectedRow && column == selectedColumn;
-    const bool canSwitch = !sameCellWithHeldInput && !savingLessonMemo &&
-        (!heldScheduleInput || confirmDiscardHeldInput("選択を切り替え")) && updateCell();
-    if (!canSwitch)
-    {
-        row = selectedRow;
-        column = selectedColumn;
-    }
-
-    const bool hasCell = isValidCellIndex(row, column);
-    selectedRow = hasCell ? row : -1;
-    selectedColumn = hasCell ? column : -1;
-    {
-        const QSignalBlocker tableSignals(ui->scheduleTable);
-        if (hasCell)
-        {
-            ui->scheduleTable->setCurrentCell(row, column, QItemSelectionModel::ClearAndSelect);
-        }
-        else
-        {
-            // 選択範囲とキーボード操作の基準になる現在位置を両方解除する。
-            ui->scheduleTable->selectionModel()->clear();
-        }
-    }
-
-    if (!canSwitch) return;
-
+// 選択復元時には以前の入力を再度確定しない。
+void MainWindow::loadScheduleEditor()
+{
+    const bool hasCell = isValidCellIndex(selectedRow, selectedColumn);
     heldScheduleInput = false;
     invalidatedScheduleDraft = false;
     isLoadingCell = true;
@@ -1067,32 +1015,29 @@ void MainWindow::updateSameStudentHighlight()
     QSet<QPair<int, int>> cells;
     if (isValidCellIndex(selectedRow, selectedColumn))
     {
-        const LessonData &selectedLesson =
-            currentWeek.columns[dayIndexFromColumn(selectedColumn)][teacherIndexFromColumn(selectedColumn)]
-                .lessons[periodIndexFromTableRow(selectedRow)][studentIndexFromTableRow(selectedRow)];
-
-        // 学年と氏名がそろっていれば、過去の時間割に残る生徒も照合できる。
-        if (!selectedLesson.studentGrade.trimmed().isEmpty() &&
-            !selectedLesson.studentName.trimmed().isEmpty())
+        const auto &lesson = selectedScheduleLesson();
+        if (!lesson.studentGrade.trimmed().isEmpty() && !lesson.studentName.trimmed().isEmpty())
         {
-            const QVector<LessonRecord> entries = scheduleEntries();
-            for (const LessonRecord &entry : entries)
+            int column = 0;
+            for (const auto &day : std::as_const(currentWeek.columns))
             {
-                if (!entry.belongsToStudent(selectedLesson.studentGrade, selectedLesson.studentName))
+                for (const auto &teacher : day)
                 {
-                    continue;
-                }
-
-                const int row = tableRowOf(entry.periodIndex, entry.studentIndex);
-                const int column = firstColumnOfDay(entry.dayIndex) + entry.teacherIndex;
-                if (row != selectedRow || column != selectedColumn)
-                {
-                    cells.insert({row, column});
+                    int row = 0;
+                    for (const auto &period : teacher.lessons)
+                    {
+                        for (const auto &other : period)
+                        {
+                            if (lesson.studentName == other.studentName && lesson.studentGrade == other.studentGrade &&
+                                (row != selectedRow || column != selectedColumn)) cells.insert({row, column});
+                            ++row;
+                        }
+                    }
+                    ++column;
                 }
             }
         }
     }
-
     auto *delegate = static_cast<ScheduleCellDelegate *>(ui->scheduleTable->itemDelegate());
     delegate->setSameStudentCells(std::move(cells));
     ui->scheduleTable->viewport()->update();
@@ -1109,7 +1054,7 @@ bool MainWindow::updateCell()
 // 選択中のセルの登録内容を参照する。
 const LessonData &MainWindow::selectedScheduleLesson() const
 {
-    return currentWeek.columns[dayIndexFromColumn(selectedColumn)][teacherIndexFromColumn(selectedColumn)]
+    return std::as_const(currentWeek).columns[dayIndexFromColumn(selectedColumn)][teacherIndexFromColumn(selectedColumn)]
         .lessons[periodIndexFromTableRow(selectedRow)][studentIndexFromTableRow(selectedRow)];
 }
 
@@ -1138,7 +1083,7 @@ MainWindow::EditorSaveResult MainWindow::applyScheduleEditor(bool validateInput)
 
     const LessonData before = selectedScheduleLesson();
     const LessonData after = scheduleLessonFromEditor();
-    if (lessonDataEquals(before, after))
+    if (before == after)
     {
         scheduleEditorDirty = false;
         invalidatedScheduleDraft = false;
@@ -1155,7 +1100,8 @@ MainWindow::EditorSaveResult MainWindow::applyScheduleEditor(bool validateInput)
     }
     scheduleEditorDirty = false;
     invalidatedScheduleDraft = false;
-    pushCellEdit(selectedRow, selectedColumn, before, after);
+    renderStudentScheduleList();
+    updateScheduleCellActions();
 
     const int firstRow = tableRowOf(periodIndexFromTableRow(selectedRow), 0);
     for (int studentRow = 0; studentRow < MaxStudentPerTeacher; ++studentRow)
@@ -1234,7 +1180,7 @@ void MainWindow::renderCell(int row, int column)
     if (item != nullptr)
     {
         const LessonData &lesson =
-            currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
+            std::as_const(currentWeek).columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
         item->setText(
             cellTextFromData(lesson));
 
@@ -1261,52 +1207,7 @@ void MainWindow::renderCell(int row, int column)
     }
 }
 
-// 選択中セルの授業データを空にして履歴へ記録する
-void MainWindow::clearCell()
-{
-    if (!ensureScheduleEditable("セルを空にする操作"))
-    {
-        return;
-    }
-
-    if (!isValidCellIndex(selectedRow, selectedColumn))
-    {
-        return;
-    }
-
-    if (!saveLessonMemo()) return;
-
-    const int dayIndex = dayIndexFromColumn(selectedColumn);
-    const int teacherIndex = teacherIndexFromColumn(selectedColumn);
-    const int periodIndex = periodIndexFromTableRow(selectedRow);
-    const int studentIndex = studentIndexFromTableRow(selectedRow);
-
-    const LessonData before =
-        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
-
-    const LessonData after;
-
-    if (lessonDataEquals(before, after))
-    {
-        return;
-    }
-
-    setLessonAtCell(selectedRow, selectedColumn, after);
-
-    pushCellEdit(selectedRow, selectedColumn, before, after);
-
-    renderEntry();
-
-    const int firstRow = tableRowOf(periodIndex, 0);
-
-    for (int studentRow = 0; studentRow < MaxStudentPerTeacher; ++studentRow)
-    {
-        renderCell(firstRow + studentRow, selectedColumn);
-    }
-    updateSameStudentHighlight();
-}
-
-// 選択中セルの授業データを編集欄へ表示する
+// 単一選択の授業を入力欄に表示する
 void MainWindow::renderEntry()
 {
     if (!isValidCellIndex(selectedRow, selectedColumn))
@@ -1319,7 +1220,7 @@ void MainWindow::renderEntry()
     const int periodIndex = periodIndexFromTableRow(selectedRow);
     const int studentIndex = studentIndexFromTableRow(selectedRow);
 
-    const TeacherColumn &teacher = currentWeek.columns[dayIndex][teacherIndex];
+    const TeacherColumn &teacher = std::as_const(currentWeek).columns[dayIndex][teacherIndex];
     const LessonData &lesson = teacher.lessons[periodIndex][studentIndex];
 
     const bool wasLoadingCell = isLoadingCell;
@@ -1359,121 +1260,7 @@ void MainWindow::renderEntry()
     refreshLessonMemo();
 }
 
-// 選択中セルの授業データをクリップボードへコピーする
-void MainWindow::copyCell()
-{
-    if (!updateCell()) return;
-    pendingSentStudentCutDepth = 0;
-    const QString json = lessonToJson(selectedRow, selectedColumn);
-
-    if (json.isEmpty())
-    {
-        return;
-    }
-
-    QApplication::clipboard()->setText(json);
-    statusBar()->showMessage("コピーしました", 2000);
-}
-
-// クリップボードの授業データを選択中セルへ貼り付ける
-void MainWindow::pasteCell()
-{
-    if (!ensureScheduleEditable("セルの貼り付け"))
-    {
-        return;
-    }
-
-    if (!isValidCellIndex(selectedRow, selectedColumn))
-    {
-        return;
-    }
-
-    const int dayIndex = dayIndexFromColumn(selectedColumn);
-    const int teacherIndex = teacherIndexFromColumn(selectedColumn);
-    const int periodIndex = periodIndexFromTableRow(selectedRow);
-    const int studentIndex = studentIndexFromTableRow(selectedRow);
-
-    const QString json = QApplication::clipboard()->text();
-    if (json.trimmed().isEmpty())
-    {
-        statusBar()->showMessage("貼り付けるセルデータがありません", 2000);
-        return;
-    }
-
-    const auto decoded = ScheduleWeekJson::decodeLesson(json.toUtf8());
-    if (!decoded || decoded->maxStudents > MaxStudentPerTeacher)
-    {
-        statusBar()->showMessage("貼り付けできるセルデータではありません。セルは変更していません。", 4000);
-        return;
-    }
-
-    if (!updateCell()) return;
-    const LessonData &after = *decoded;
-    const LessonData before =
-        currentWeek.columns[dayIndex][teacherIndex].lessons[periodIndex][studentIndex];
-
-    if (lessonDataEquals(before, after))
-    {
-        return;
-    }
-
-    bool sameTimeTeacherMove = false;
-    if (pendingSentStudentCutDepth > 0 && pendingSentStudentCutDepth == undoStack.size())
-    {
-        const CellEditCommand &cut = undoStack.constLast();
-        sameTimeTeacherMove = lessonDataEquals(cut.before, after) &&
-            dayIndexFromColumn(cut.column) == dayIndex && (cut.row != selectedRow || cut.column != selectedColumn) &&
-            periodIndexFromTableRow(cut.row) == periodIndex &&
-            (before.studentGrade != after.studentGrade || before.studentName != after.studentName);
-    }
-    pendingSentStudentCutDepth = 0;
-
-    setLessonAtCell(selectedRow, selectedColumn, after);
-    // 直前に切り取った授業を別の講師の同じ日時へ移したときは、通知内容が元に戻る。
-    if (sameTimeTeacherMove)
-    {
-        currentWeek.sentStudents.add(after.studentGrade, after.studentName);
-        renderStudentScheduleList();
-    }
-
-    pushCellEdit(selectedRow, selectedColumn, before, after);
-
-    int oldselectedRow = selectedRow;
-    int oldselectedColumn = selectedColumn;
-    selectedRow = -1;
-    selectedColumn = -1;
-
-    const int firstRow = tableRowOf(periodIndex, 0);
-
-    for (int studentRow = 0; studentRow < MaxStudentPerTeacher; ++studentRow)
-    {
-        renderCell(firstRow + studentRow, oldselectedColumn);
-    }
-
-    loadCell(oldselectedRow, oldselectedColumn);
-
-    statusBar()->showMessage("貼り付けました", 2000);
-}
-
-// 選択中セルをコピーしてから空にする
-void MainWindow::cutCell()
-{
-    if (!ensureScheduleEditable("セルの切り取り"))
-    {
-        return;
-    }
-
-    if (!updateCell()) return;
-    copyCell();
-    const qsizetype previousDepth = undoStack.size();
-    const auto cut = ScheduleWeekJson::decodeLesson(lessonToJson(selectedRow, selectedColumn).toUtf8());
-    const bool wasSent = cut && currentWeek.sentStudents.contains(cut->studentGrade, cut->studentName);
-    clearCell();
-    if (wasSent && undoStack.size() > previousDepth)
-        pendingSentStudentCutDepth = undoStack.size();
-}
-
-// 生徒がいる学年を並べ、旧時間割で選択中の学年も表示できるようにする。
+// 時間割の学年候補を更新する
 void MainWindow::updateScheduleGradeComboBox(const QString &currentGrade)
 {
     auto *comboBox = ui->student1GradeComboBox;
@@ -1624,7 +1411,7 @@ bool MainWindow::writeScheduleToFile()
     const QString content = scheduleToJson();
     if (!writeDataFile(currentSchedulePath(), content.toUtf8())) return false;
     scheduleBaseline = content;
-    pendingSentStudentCutDepth = 0;
+    pendingCut = {};
 
     statusBar()->showMessage(
         currentWeek.monday.toString("yyyy年M月d日") + "の週を保存しました",
@@ -1654,13 +1441,14 @@ void MainWindow::showNextWeek()
 // 表示中の時間割をその翌週へコピーする
 void MainWindow::copyCurrentWeekToNextWeek()
 {
-    if (!ensureScheduleEditable("時間割のコピーによる上書き"))
+    if (editingRange || !ensureScheduleEditable("時間割のコピーによる上書き"))
     {
         return;
     }
 
     if (!updateCell()) return;
 
+    QScopedValueRollback<bool> guard(editingRange, true);
     const QDate nextMonday = currentWeek.monday.addDays(7);
 
     if (!currentWeek.monday.isValid())
@@ -1680,12 +1468,22 @@ void MainWindow::copyCurrentWeekToNextWeek()
         return;
     }
 
+    const auto original = ScheduleSnapshot(currentWeek);
+    const auto originalPath = currentSchedulePath();
     const QString targetPath = scheduleFilePath(nextMonday);
     const bool targetExists = QFile::exists(targetPath);
     if (targetExists)
     {
         QByteArray targetBytes;
-        if (!readDataFile(targetPath, &targetBytes)) return;
+        if (QFileInfo(targetPath) == QFileInfo(currentSchedulePath()) ||
+            !readDataFile(targetPath, &targetBytes, false)) return;
+        const auto target = ScheduleWeekJson::decode(targetBytes, MaxStudentPerTeacher);
+        if (!target || target->monday != nextMonday)
+        {
+            QMessageBox::warning(this, "コピーできません", "翌週ファイルの週または枠数が一致しません。");
+            return;
+        }
+        safeStorage.acceptRead(targetPath, targetBytes);
     }
 
     const auto answer = QMessageBox::question(
@@ -1704,25 +1502,13 @@ void MainWindow::copyCurrentWeekToNextWeek()
         return;
     }
 
-    if (!backupCurrentSchedule()) return;
-    const QDate oldMonday = currentWeek.monday;
-    const QString oldPath = activeSchedulePath;
-    const auto oldSentStudents = currentWeek.sentStudents;
-    currentWeek.monday = nextMonday;
-    activeSchedulePath = targetPath;
-    currentWeek.sentStudents = {};
-
-    if (!saveScheduleToFile())
-    {
-        currentWeek.monday = oldMonday;
-        activeSchedulePath = oldPath;
-        currentWeek.sentStudents = oldSentStudents;
-        return;
-    }
-
-    renderTable();
-    clearCellEditHistory();
-
+    if (scheduleEditLocked || currentWeek.monday.addDays(7) != nextMonday ||
+        originalPath != currentSchedulePath() || !original.matches(currentWeek) || !backupCurrentSchedule()) return;
+    ScheduleWeek candidate = currentWeek;
+    candidate.monday = nextMonday;
+    candidate.sentStudents = {};
+    if (!writeDataFile(targetPath, ScheduleWeekJson::encode(candidate), !targetExists)) return;
+    applyLoadedSchedule(std::move(candidate), targetPath);
     statusBar()->showMessage("この週を来週にコピーしました", 2000);
 }
 
@@ -1742,11 +1528,6 @@ void MainWindow::copySelectedWeekToCurrentWeek()
         return;
     }
 
-    if (!confirmClearCellEditHistory("選んだ週のコピー"))
-    {
-        return;
-    }
-
     const QString fileName = QFileDialog::getOpenFileName(
         this,
         "コピー元の時間割を選択",
@@ -1759,8 +1540,15 @@ void MainWindow::copySelectedWeekToCurrentWeek()
     }
 
     rememberDialogDirectory("lastScheduleCopyDirectory", fileName);
+    copyScheduleFrom(fileName);
+}
+
+void MainWindow::copyScheduleFrom(const QString &fileName)
+{
+    if (editingRange || scheduleEditLocked || QFileInfo(fileName) == QFileInfo(currentSchedulePath())) return;
+    QScopedValueRollback<bool> guard(editingRange, true);
     QByteArray sourceBytes;
-    if (!readDataFile(fileName, &sourceBytes)) return;
+    if (!readDataFile(fileName, &sourceBytes, false)) return;
 
     auto source = ScheduleWeekJson::decode(sourceBytes, MaxStudentPerTeacher);
     if (!source)
@@ -1769,12 +1557,16 @@ void MainWindow::copySelectedWeekToCurrentWeek()
         return;
     }
 
-    if (source->monday == currentWeek.monday)
+    if (source->monday == currentWeek.monday ||
+        ScheduleSnapshot(*source).matches(currentWeek))
     {
-        statusBar()->showMessage("同じ週の時間割です", 2000);
+        statusBar()->showMessage("同じ週または同じ内容のため変更しませんでした", 2000);
         return;
     }
 
+    const auto original = ScheduleSnapshot(currentWeek);
+    const auto monday = currentWeek.monday;
+    const auto path = currentSchedulePath();
     const auto answer = QMessageBox::question(
         this,
         "この週にコピー",
@@ -1789,14 +1581,16 @@ void MainWindow::copySelectedWeekToCurrentWeek()
         return;
     }
 
-    if (!backupCurrentSchedule()) return;
-    source->monday = currentWeek.monday;
-    source->sentStudents = {};
-    currentWeek = std::move(*source);
-
+    if (scheduleEditLocked || currentWeek.monday != monday || path != currentSchedulePath() ||
+        !original.matches(currentWeek) || !backupCurrentSchedule()) return;
+    const ScheduleCells origin = selection.isEmpty() ? ScheduleCells{{0, 0}} : selection;
+    int columns = 0;
+    for (const auto &day : std::as_const(source->columns)) columns += day.size();
+    const int row = qMin(origin.first().first, int(source->periods.size()) * MaxStudentPerTeacher - 1);
+    const int column = qMin(origin.first().second, columns - 1);
+    commitSchedule(*source, origin, {{row, column}}, true, true);
     renderTable();
-    clearCellEditHistory();
-
+    loadCell(row, column);
     statusBar()->showMessage("選んだ週をこの週にコピーしました（未保存）", 2000);
 }
 
@@ -1821,24 +1615,30 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event)
                 logTabEvent("tab-bar click " + ui->mainTabWidget->widget(index)->objectName());
         }
     }
-    if (object == ui->scheduleTable->viewport() &&
-        (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick))
+    if (scheduleDeselectTimer && (event->type() == QEvent::MouseButtonPress ||
+        event->type() == QEvent::MouseButtonDblClick) &&
+        object == ui->scheduleTable->horizontalHeader()->viewport())
     {
-        auto *mouseEvent = static_cast<QMouseEvent *>(event);
         scheduleDeselectTimer->stop();
-        scheduleReclickedCell = QPersistentModelIndex();
-
-        // Qtが選択を更新する前に、左ボタンで押したセルが選択済みか調べる。
-        if (event->type() == QEvent::MouseButtonPress && mouseEvent->button() == Qt::LeftButton)
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        auto *header = static_cast<ScheduleHeaderView *>(ui->scheduleTable->horizontalHeader());
+        const int column = header->teacherAt(mouse->position().toPoint());
+        if (column >= 0 && isValidCellIndex(0, column))
         {
-            const QModelIndex index = ui->scheduleTable->indexAt(mouseEvent->position().toPoint());
-            if (index.isValid() && index == ui->scheduleTable->currentIndex() &&
-                ui->scheduleTable->selectionModel()->isSelected(index))
+            if (mouse->button() == Qt::RightButton && event->type() == QEvent::MouseButtonPress)
             {
-                scheduleReclickedCell = index;
+                showTeacherMenu(column, mouse->globalPosition().toPoint());
+                return true;
+            }
+            if (mouse->button() == Qt::LeftButton && event->type() == QEvent::MouseButtonDblClick &&
+                !mouse->modifiers())
+            {
+                printTeacherColumn(column, false);
+                return true;
             }
         }
     }
+    if (scheduleDeselectTimer && scheduleInput(object, event)) return true;
 
     if (event->type() == QEvent::KeyPress)
     {
