@@ -442,7 +442,7 @@ void MainWindow::printTeacherColumn(int column, bool preview)
     });
 }
 
-// 同じ生徒・教科でもセルごとに1枚。プレビューの再描画では再収集しない。
+// 貼り付けなどの未保存の変更も含む表示中の週から、選択セルごとに1ページ分を作る。
 QVector<GuidanceReportPrint::Input> MainWindow::selectedReports() const
 {
     QVector<GuidanceReportPrint::Input> pages;
@@ -451,7 +451,6 @@ QVector<GuidanceReportPrint::Input> MainWindow::selectedReports() const
         const auto &lesson = lessonAt(currentWeek, cell);
         const auto &grade = lesson.studentGrade;
         const auto &name = lesson.studentName;
-        if (grade.trimmed().isEmpty() || lessonDataIsIncomplete(name, lesson.subject)) continue;
         pages.append({grade, studentNameWithHonorific(grade, name, true), lesson.subject,
                       materialNamesForStudentSubject(grade, name, lesson.subject).mid(0, 3)});
     }

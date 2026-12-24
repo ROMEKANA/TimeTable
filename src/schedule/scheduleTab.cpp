@@ -594,14 +594,12 @@ void MainWindow::updateScheduleCellActions()
     const bool range = valid && !selection.isEmpty();
     const bool write = range && !scheduleEditLocked;
     bool occupied = false;
-    bool printable = false;
     for (const auto &cell : std::as_const(selection))
     {
         if (!isValidCellIndex(cell.first, cell.second)) continue;
         const auto lesson = hasCell && scheduleEditorDirty && !scheduleEditLocked
             ? scheduleLessonFromEditor() : lessonAt(currentWeek, cell);
         occupied |= !lessonDataIsEmpty(lesson);
-        printable |= !lesson.studentGrade.trimmed().isEmpty() && !lessonDataIsIncomplete(lesson.studentName, lesson.subject);
     }
     ui->scheduleSelectionCount->setText(QString("選択 %1 件").arg(selection.size()));
     ui->addTeacherColumnButton->setEnabled(editable);
@@ -613,7 +611,7 @@ void MainWindow::updateScheduleCellActions()
     ui->actionCutCell->setEnabled(write && occupied);
     ui->actionPasteCell->setEnabled(write && clipboardCount == selection.size());
     ui->actionClearCell->setEnabled(write && occupied);
-    ui->actionSelectedCellGuidanceReport->setEnabled(range && printable);
+    ui->actionSelectedCellGuidanceReport->setEnabled(range);
     ui->copyCellButton->setEnabled(ui->actionCopyCell->isEnabled());
     ui->cutCellButton->setEnabled(ui->actionCutCell->isEnabled());
     ui->pasteCellButton->setEnabled(ui->actionPasteCell->isEnabled());
@@ -621,7 +619,7 @@ void MainWindow::updateScheduleCellActions()
         clipboardCount == 0 ? "授業データの形式・学年・生徒・教科・人数を確認してください" :
         QString("コピー元 %1 件と同じ件数を選択してください").arg(clipboardCount));
     ui->clearCellButton->setEnabled(ui->actionClearCell->isEnabled());
-    ui->selectedCellGuidanceReportButton->setEnabled(range && printable);
+    ui->selectedCellGuidanceReportButton->setEnabled(ui->actionSelectedCellGuidanceReport->isEnabled());
     updateUndoRedoButtons();
 }
 

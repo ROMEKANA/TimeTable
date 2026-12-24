@@ -365,6 +365,12 @@ struct ScheduleOperationsTest
 
     static void testSelectionAndReports(MainWindow &w, QTableWidget &table)
     {
+        QTimer unexpectedDialog;
+        QObject::connect(&unexpectedDialog, &QTimer::timeout, [] {
+            if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                check(false, qPrintable(dialog->windowTitle() + " " + dialog->text()));
+        });
+        unexpectedDialog.start(1000);
         const auto key = [&](int code, Qt::KeyboardModifiers mods = Qt::NoModifier)
         {
             QKeyEvent event(QEvent::KeyPress, code, mods);
@@ -386,6 +392,8 @@ struct ScheduleOperationsTest
         check(w.selection.size() == 4, "shift arrow");
         key(Qt::Key_Escape);
         check(w.selection.isEmpty() && table.selectionModel()->selectedIndexes().isEmpty(), "escape");
+        check(!widget<QPushButton>(w, "selectedCellGuidanceReportButton").isEnabled(),
+              "no report without a selection");
         w.loadCell(0, 0);
         mouse(table.viewport(), point(0, 0), QEvent::MouseButtonPress, Qt::LeftButton);
         mouse(table.viewport(), point(0, 0), QEvent::MouseButtonRelease, Qt::LeftButton);
@@ -439,15 +447,16 @@ struct ScheduleOperationsTest
         check(tabs.currentWidget()->objectName() == "studentTab" && w.loadedStudent.Name == "A", "student navigation");
         tabs.setCurrentWidget(&widget<QWidget>(w, "scheduleTab"));
         const auto pages = w.selectedReports();
-        check(pages.size() == 3 && pages.at(0).materialNames.contains("旧教材") &&
-              pages.at(0).studentName == pages.at(2).studentName, "selected reports");
+        check(pages.size() == 4 && pages.at(0).materialNames.contains("旧教材") &&
+              pages.at(0).studentName == pages.at(2).studentName && pages.at(3).studentName.isEmpty(),
+              "selected reports include the blank cell");
         QTimer::singleShot(0, [] {
             auto *dialog = qobject_cast<QPrintPreviewDialog *>(QApplication::activeModalWidget());
             check(dialog, "multi-page preview");
             auto *view = dialog->findChild<QPrintPreviewWidget *>();
-            check(view && view->pageCount() == 3, "three preview pages");
+            check(view && view->pageCount() == 4, "four preview pages");
             view->updatePreview();
-            check(view->pageCount() == 3, "redraw restarts at page one");
+            check(view->pageCount() == 4, "redraw restarts at page one");
             dialog->reject();
         });
         w.showSelectedCellGuidanceReportPrintPreview();
@@ -459,10 +468,12 @@ struct ScheduleOperationsTest
         const auto paint = [&](QPrinter *target) { return GuidanceReportPrint::renderPages(target, pages, w.guidanceStyle()); };
         check(paint(&printer) && paint(&printer), "repeated painting");
         QPdfDocument pdf;
-        check(pdf.load(path) == QPdfDocument::Error::None && pdf.pageCount() == 3 &&
+        check(pdf.load(path) == QPdfDocument::Error::None && pdf.pageCount() == 4 &&
               pdf.pagePointSize(0) == QPageSize(QPageSize::A4).sizePoints() &&
               pdf.getAllText(0).text().contains("国語") && pdf.getAllText(0).text().contains("旧教材") &&
-              pdf.getAllText(1).text().contains("数学") && pdf.getAllText(2).text().contains("国語"), "three pages in row order");
+              pdf.getAllText(1).text().contains("数学") && pdf.getAllText(2).text().contains("国語") &&
+              pdf.getAllText(3).text().contains("指導報告書") && !pdf.getAllText(3).text().contains("旧教材"),
+              "four pages in row order including a blank form");
         pdf.close();
         const auto original = read(path);
         struct FailedPrinter : QPrinter
@@ -483,10 +494,75 @@ struct ScheduleOperationsTest
               "input shortcut stays in editor");
         editor.setPlainText(oldText);
         key(Qt::Key_Delete);
-        check(w.historyIndex == 1 && w.selectedReports().isEmpty(), "delete shortcut");
+        check(w.historyIndex == 1 && w.selectedReports().size() == 4 &&
+              w.selectedReports().first().subjectName.isEmpty(), "cleared cells still produce reports");
         key(Qt::Key_Escape);
         key(Qt::Key_Z, Qt::ControlModifier);
-        check(w.selection == cells && w.selectedReports().size() == 3, "undo without selection");
+        check(w.selection == cells && w.selectedReports().size() == 4 &&
+              w.selectedReports().first().subjectName == "国語", "undo without selection");
+        w.clearCellEditHistory();
+
+        // 保存も選択し直しもせずに、貼り付け先をダブルクリックしてPDFに出力する。
+        const QString weekPath = w.currentSchedulePath();
+        const auto weekOnDisk = read(weekPath);
+        const QString outputDirectory = QCoreApplication::applicationDirPath();
+        QString reportPath = outputDirectory + "/pasted-report.pdf";
+        const auto originalSettings = w.localSettings;
+        w.localSettings["openAfterPdfExport"] = false;
+        w.selectPrinter = [&](QPrinter &output)
+        {
+            output.setOutputFormat(QPrinter::PdfFormat);
+            output.setOutputFileName(reportPath);
+            return true;
+        };
+        w.loadCell(0, 0);
+        key(Qt::Key_C, Qt::ControlModifier);
+        w.loadCell(0, 1);
+        key(Qt::Key_V, Qt::ControlModifier);
+        mouse(table.viewport(), point(0, 1), QEvent::MouseButtonDblClick, Qt::LeftButton);
+        check(pdf.load(reportPath) == QPdfDocument::Error::None && pdf.pageCount() == 1,
+              "pasted cell prints immediately");
+        const auto pastedText = pdf.getAllText(0).text();
+        check(pastedText.contains("国語") && pastedText.contains("旧教材") && !pastedText.contains("数学") &&
+              read(weekPath) == weekOnDisk, "pasted report uses the unsaved lesson and its materials");
+        pdf.close();
+
+        // 空欄を貼り付けて上書きした場合も、単独でプレビューと印刷ができる。
+        w.loadCell(1, 0);
+        key(Qt::Key_C, Qt::ControlModifier);
+        w.loadCell(0, 1);
+        key(Qt::Key_V, Qt::ControlModifier);
+        auto &preview = widget<QPushButton>(w, "selectedCellGuidanceReportButton");
+        check(preview.isEnabled() && widget<QAction>(w, "actionSelectedCellGuidanceReport").isEnabled(),
+              "preview actions are available for a single blank cell");
+        QTimer::singleShot(0, [] {
+            auto *dialog = qobject_cast<QPrintPreviewDialog *>(QApplication::activeModalWidget());
+            check(dialog, "single blank preview dialog");
+            auto *view = dialog->findChild<QPrintPreviewWidget *>();
+            check(view && view->pageCount() == 1, "single blank preview page");
+            dialog->reject();
+        });
+        preview.click();
+        reportPath = outputDirectory + "/blank-report.pdf";
+        mouse(table.viewport(), point(0, 1), QEvent::MouseButtonDblClick, Qt::LeftButton);
+        check(pdf.load(reportPath) == QPdfDocument::Error::None && pdf.pageCount() == 1 &&
+              pdf.getAllText(0).text().contains("指導報告書") && !pdf.getAllText(0).text().contains("国語"),
+              "blank paste prints one page without the previous lesson");
+        pdf.close();
+
+        // 情報不完全セルと通常セルが混在しても、入力済みの項目を残して1セルを1ページにする。
+        check(w.setLessonAtCell(0, 1, {"", "中1", "英語"}), "incomplete cell fixture");
+        w.changeSelection({{0, 0}, {0, 1}}, {0, 1});
+        reportPath = outputDirectory + "/incomplete-report.pdf";
+        w.printSelectedCellGuidanceReport();
+        check(pdf.load(reportPath) == QPdfDocument::Error::None && pdf.pageCount() == 2 &&
+              pdf.getAllText(0).text().contains("国語") && pdf.getAllText(1).text().contains("英語") &&
+              !pdf.getAllText(1).text().contains("旧教材"), "incomplete cell prints its available fields in order");
+        w.selectPrinter = {};
+        w.localSettings = originalSettings;
+        w.undoCellEdit();
+        w.undoCellEdit();
+        w.undoCellEdit();
         w.clearCellEditHistory();
     }
 
