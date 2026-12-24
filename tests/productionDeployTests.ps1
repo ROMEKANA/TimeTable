@@ -140,6 +140,26 @@ function Assert-Unchanged($fixture) {
 }
 
 $zip = New-TestZip (Join-Path $testRoot 'saved') (Get-ReleaseVersion $project)
+$stage = New-DeployFixture 'stage'
+$stagedZip = Join-Path $stage.Root ([IO.Path]::GetFileName($zip))
+$console.Fail = [IO.Path]::GetFileName($zip)
+Assert-DeployFailure { Copy-ReleaseZipToProduction $stage.Root $zip $stage.RootStamp } 'Injected file write failure'
+Assert-Deploy (!(Test-Path -LiteralPath $stagedZip)) 'Failed ZIP copy left a visible ZIP'
+Assert-Deploy ((Get-PackageHash "$stagedZip.sha256") -eq (Get-PackageHash "$zip.sha256")) 'Failed ZIP copy left an invalid checksum'
+$console.Fail = ''
+Copy-ReleaseZipToProduction $stage.Root $zip $stage.RootStamp
+Copy-ReleaseZipToProduction $stage.Root $zip $stage.RootStamp
+Assert-Deploy ((Get-PackageHash $stagedZip) -eq (Get-PackageHash $zip)) 'Staged ZIP differs from the saved ZIP'
+Assert-Unchanged $stage
+
+$conflict = New-DeployFixture 'stage-conflict'
+$conflictingZip = Join-Path $conflict.Root ([IO.Path]::GetFileName($zip))
+[IO.File]::WriteAllText($conflictingZip, 'different')
+Assert-DeployFailure { Copy-ReleaseZipToProduction $conflict.Root $zip $conflict.RootStamp } '同名で内容の異なる'
+Assert-Deploy ([IO.File]::ReadAllText($conflictingZip) -ceq 'different') 'Conflicting ZIP was overwritten'
+Assert-Deploy (!(Test-Path -LiteralPath "$conflictingZip.sha256")) 'A checksum was written for a conflicting ZIP'
+Assert-DeployFailure { Copy-ReleaseZipToProduction $conflict.Root $zip 'changed' } '開始時から配布先フォルダーが変わりました'
+
 $success = New-DeployFixture 'success'
 $unchangedDll = Join-Path $success.Root 'Qt6Core.dll'
 [IO.File]::SetLastWriteTimeUtc($unchangedDll, [datetime]'2020-01-01')

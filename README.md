@@ -242,6 +242,16 @@ ZIPと同名の `.sha256` は `releases/TimeTable-vx.y.z-win64.zip` と並べて
 
 ZIPを保存するだけの場合は、`make-release-zip.bat` をダブルクリックします。ビルド・テスト・検証済みZIPの保存まで実行します。本番パスの設定は不要です。
 
+### 配布先へZIPを置く
+
+`stage-release-zip.bat` をダブルクリックします。push済みの `origin/master` と作業ツリーを確認し、ビルド・テスト・ZIP検証後、`releases/` に保存したZIPと同名の `.sha256` を `local/deploy.local.json` の `productionPath` 直下にコピーします。配置するファイルはこの2つです。稼働中のアプリがある場合も実行できます。
+
+コピーだけを再試行する場合は、プロジェクト直下のPowerShellで保存済みのZIP名を指定します。同名で内容が一致するファイルは再利用し、内容が異なる場合はエラーで停止します。
+
+```powershell
+.\stage-release-zip.bat -ZipPath TimeTable-v0.4.09-win64.zip
+```
+
 ### 保存済みZIPからの再デプロイ・ロールバック
 
 `redeploy-production.bat` をダブルクリックし、`2` を選びます。`releases/` 内からZIPを選び、内容と差分を確認してください。`1` はpush済みコミットからの新規ビルド・配布です。

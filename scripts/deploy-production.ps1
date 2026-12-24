@@ -3,7 +3,8 @@
     [switch]$SavedZip,
     [string]$ZipPath,
     [switch]$PackageOnly,
-    [string]$SettingsPath = (Join-Path $PSScriptRoot '../local/deploy.local.json')
+    [string]$SettingsPath = (Join-Path $PSScriptRoot '../local/deploy.local.json'),
+    [switch]$StageZip
 )
 
 $ErrorActionPreference = 'Stop'
@@ -106,6 +107,54 @@ function Invoke-ProductionDeployment([string]$root, [string]$projectRoot, [strin
     Write-Host '開発PCでの反映が完了しました。Google Driveの同期完了を両方のPCで確認後、塾側でTimeTableを起動してください。'
 }
 
+# 検証済みのZIPを展開せずに配布先へ置く。同じ内容のファイルは再実行時に利用する。
+function Copy-ReleaseZipToProduction([string]$root, [string]$zipPath, [string]$rootStamp) {
+    $name = [IO.Path]::GetFileName($zipPath)
+    $version = Get-ReleaseArchiveVersion $name
+    $checksum = Get-DeploymentItem "$zipPath.sha256"
+    if (!$checksum -or $checksum.PSIsContainer) { throw "ZIPに対応するSHA256ファイルがありません。 $zipPath" }
+    $checksumHash = Get-PackageHash $checksum.FullName
+    $package = Read-ReleaseArchive $zipPath -CheckChecksum
+    if (!$package.ChecksumVerified -or ($package.Metadata -and $package.Metadata.Version -cne $version)) {
+        throw "ZIP名・バージョン情報・SHA256ファイルを照合できません。 $zipPath"
+    }
+
+    $checkRoot = {
+        if ((Get-DeploymentRootStamp $root) -cne $rootStamp) { throw '開始時から配布先フォルダーが変わりました。' }
+    }
+    & $checkRoot
+    # 同名の異なるファイルがあれば書き込み前に停止する。新規配置ではZIPを最後に置く。
+    $files = @(
+        @{ Name = "$name.sha256"; Source = $checksum.FullName; Hash = $checksumHash }
+        @{ Name = $name; Source = $zipPath; Hash = $package.Hash }
+    )
+    foreach ($file in $files) {
+        $file.Target = Join-Path $root $file.Name
+        $existing = Get-DeploymentItem $file.Target
+        if ($existing -and ($existing.PSIsContainer -or (Get-PackageHash $existing.FullName) -ne $file.Hash)) {
+            throw "配布先に同名で内容の異なるファイルまたはフォルダーがあります。 $($file.Target)"
+        }
+        $file.Exists = $null -ne $existing
+    }
+
+    foreach ($file in $files) {
+        if ($file.Exists) { continue }
+        & $checkRoot
+        $temporary = Join-Path $root ('.timetable-zip-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+        try {
+            Set-DeploymentFile $file.Source $file.Target $temporary $file.Hash $false $checkRoot
+        } finally {
+            try {
+                & $checkRoot
+                [IO.File]::Delete($temporary)
+            } catch {
+                Write-Warning "コピー用の一時ファイルを片付けられません。 $temporary / $($_.Exception.Message)"
+            }
+        }
+    }
+    Write-Host "ZIPとSHA256ファイルの配置を確認しました。 $(Join-Path $root $name)"
+}
+
 # テストでは関数を同じ入口から呼び出せるようにする。通常実行時だけ設定の読み込みに進む。
 if ($MyInvocation.InvocationName -eq '.') { return }
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -116,7 +165,8 @@ $buildLock = $null
 $state = @{ KeepWork = $false }
 $result = 0
 try {
-    if ($PackageOnly -and ($SavedZip -or $ZipPath -or $DryRun)) { throw 'ZIP作成専用モードと他のモードは同時に指定できません。' }
+    if ($PackageOnly -and ($SavedZip -or $ZipPath -or $DryRun -or $StageZip)) { throw 'ZIP作成専用モードと他のモードは同時に指定できません。' }
+    if ($StageZip -and $DryRun) { throw 'ZIP配置モードとドライランは同時に指定できません。' }
     if ($ZipPath) { $SavedZip = $true }
     $settings = @{ productionPath = ''; qtInstallRoot = ''; qpdfArchive = '' }
     if (Test-Path -LiteralPath $SettingsPath -PathType Leaf) {
@@ -133,11 +183,13 @@ try {
         $production = Get-ProductionRoot $settings.productionPath $projectRoot
         $productionStamp = Get-DeploymentRootStamp $production
         Write-Host "配布先  $production"
-        if (!$DryRun) {
-            Write-Host '通常の更新は安全確認後に自動反映します。両方のPCで先行同期を完了させ、作業中は本番アプリを起動しないでください。'
+        if (!$StageZip) {
+            if (!$DryRun) {
+                Write-Host '通常の更新は安全確認後に自動反映します。両方のPCで先行同期を完了させ、作業中は本番アプリを起動しないでください。'
+            }
+            try { Assert-ProductionIdle $production }
+            catch { Write-Warning "現在の本番状態です。ローカルのZIP作成は続行できます。`n$($_.Exception.Message)" }
         }
-        try { Assert-ProductionIdle $production }
-        catch { Write-Warning "現在の本番状態です。ローカルのZIP作成は続行できます。`n$($_.Exception.Message)" }
     }
     if ($SavedZip) {
         if (!$ZipPath) { $ZipPath = Select-SavedZip $releases }
@@ -166,7 +218,12 @@ try {
         $buildLock.Dispose()
         $buildLock = $null
     }
-    if (!$PackageOnly) { Invoke-ProductionDeployment $production $projectRoot $work $zip -rootStamp $productionStamp -DryRun:$DryRun -state $state }
+    if ($StageZip) {
+        try { Copy-ReleaseZipToProduction $production $zip $productionStamp }
+        catch { throw "ZIPの配置に失敗しました。保存済みZIPで再試行できます。`n$zip`n$($_.Exception.Message)" }
+    } elseif (!$PackageOnly) {
+        Invoke-ProductionDeployment $production $projectRoot $work $zip -rootStamp $productionStamp -DryRun:$DryRun -state $state
+    }
     if ($DryRun -and !$SavedZip) { Write-Host 'ドライラン用の一時ZIPは作業終了時に片付けます。' }
 } catch {
     Write-Host "`n処理失敗  $($_.Exception.Message)" -ForegroundColor Red
